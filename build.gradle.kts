@@ -33,6 +33,7 @@ val ktorVersion: String by project
 val jacksonVersion: String by project
 val mockkVersion: String by project
 val lwjglVersion: String by project
+val baritoneVersion: String by project
 val sodiumVersion: String by project
 val litematicaVersion: String by project
 val maLiLibVersion: String by project
@@ -211,7 +212,7 @@ dependencies {
     includeLib("tools.jackson.module:jackson-module-kotlin:$jacksonVersion")
 
     // Add mods
-    modImplementation("com.github.rfresh2:baritone-fabric:$minecraftVersion-SNAPSHOT")
+    modImplementation("com.github.rfresh2:baritone-fabric:$baritoneVersion")
     modCompileOnly("maven.modrinth:sodium:$sodiumVersion")
     modCompileOnly("maven.modrinth:malilib:$maLiLibVersion")
     modCompileOnly("maven.modrinth:litematica:$litematicaVersion")
