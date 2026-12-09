@@ -27,6 +27,8 @@ interface EntityColorsConfig {
 	val playerDistanceColorClose: Color
 	val separateFriendColor: Boolean
 	val friendColor: Color
+	val separateEnemyColor: Boolean
+	val enemyColor: Color
 	val mobColor: Color
 	val passiveColor: Color
 	val separateAngerColors: Boolean
