@@ -17,6 +17,7 @@
 
 package com.lambda.util
 
+import com.lambda.network.OutboundPacketCounter
 import net.minecraft.client.network.ClientPlayNetworkHandler
 import net.minecraft.network.listener.ClientPlayPacketListener
 import net.minecraft.network.listener.PacketListener
@@ -33,12 +34,16 @@ object PacketUtils {
      * Sends a packet to the server without notifying the client.
      * It bypasses the mixins that would normally intercept the packet
      * and send it through the client's event bus.
+     *
+     * The packet is still an actual emitted packet, so it is counted at the
+     * outbound packet seam used to measure Packet Budgets.
      */
     fun ClientPlayNetworkHandler.sendPacketSilently(packet: Packet<*>) {
         if (!connection.isOpen) return
 
         connection.send(packet, null, true)
         connection.packetsSentCounter++
+        OutboundPacketCounter.shared.recordOutbound()
     }
 
     /**
