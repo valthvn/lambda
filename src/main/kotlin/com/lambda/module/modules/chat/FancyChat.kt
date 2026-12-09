@@ -34,6 +34,7 @@ object FancyChat : Module(
 	name = "FancyChat",
 	description = "Makes messages you send - fancy",
 	tag = ModuleTag.CHAT,
+	enabledByDefault = true,
 ) {
 	private val uwu by boolSetting("uwu", false)
 	private val leet by boolSetting("1337", false)
