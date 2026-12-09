@@ -33,9 +33,10 @@ object CustomChat : Module(
 	name = "CustomChat",
 	description = "Adds a custom ending to your message",
 	tag = ModuleTag.CHAT,
+	enabledByDefault = true,
 ) {
 	private val decoration by enumSetting("Decoration", Decoration.Separator)
-	private val text by enumSetting("Text", Text.Lambda)
+	private val text by enumSetting("Text", Text.Vendetta)
 	private val customText by stringSetting("Custom Text", "") { text == Text.Custom }
 
 	init {
@@ -61,6 +62,7 @@ object CustomChat : Module(
 	}
 
 	private enum class Text(override val displayName: String, val block: () -> String) : NamedEnum {
+		Vendetta("Vendetta", { "Vendetta" }),
 		Lambda("Lambda", { "ʟᴀᴍʙᴅᴀ" }),
 		LambdaOnTop("Lambda On Top", { "ʟᴀᴍʙᴅᴀ ᴏɴ ᴛᴏᴘ" }),
 		KamiBlue("Kami Blue", { "ᴋᴀᴍɪ ʙʟᴜᴇ" }),
