@@ -3,14 +3,25 @@ on:
   push:
     branches:
       - '*.*'
+      - 'vendetta'
+      - 'ticket/**'
+  pull_request:
+    branches:
+      - 'vendetta'
 jobs:
   build:
+    # Push already covers same-repo PR heads (ticket/** branches), so a
+    # pull_request run is only needed for cross-repo forks to avoid doubles.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     concurrency:
       group: ${{ github.workflow }}-${{ github.ref }}
       cancel-in-progress: true
     name: Build Lambda
     runs-on: ubuntu-latest
     permissions:
+      # contents: write is needed to create/update the rolling dev release
+      # below. The Maven publish step uses external Maven secrets, not token
+      # writes, so this does not widen what publishing can do.
       contents: write
     env:
       SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
@@ -37,7 +48,16 @@ jobs:
           file: gradle.properties
           all: true
 
+      # Forks skip the Maven publish step below, which is otherwise the only
+      # Gradle invocation in this workflow, so build the mod JAR directly.
+      # `./gradlew build` produces the remapped release JAR
+      # (build/libs/lambda-<modVersion>+<minecraftVersion>.jar), as in release.yml.
+      - name: Build Lambda
+        if: github.repository != 'lambda-client/lambda'
+        run: ./gradlew build
+
       - name: Publish dev build to Maven
+        if: github.repository == 'lambda-client/lambda'
         id: upload-maven
         run: |
           ./gradlew publish \
@@ -47,21 +67,60 @@ jobs:
             -PmavenPassword=${{ secrets.MAVEN_TOKEN }}
 
       - name: Upload JAR artifact
+        if: github.repository == 'lambda-client/lambda'
         uses: actions/upload-artifact@v4
         id: upload-git
         with:
-          name: dev-build
+          name: vendetta-dev-build
           path: |
             build/libs/lambda-${{ steps.all.outputs.modVersion }}+${{ steps.all.outputs.minecraftVersion }}-dev.${{ github.run_number }}.jar
 
+      - name: Upload JAR artifact (fork)
+        if: github.repository != 'lambda-client/lambda'
+        uses: actions/upload-artifact@v4
+        id: upload-git-fork
+        with:
+          name: vendetta-dev-build
+          path: |
+            build/libs/lambda-${{ steps.all.outputs.modVersion }}+${{ steps.all.outputs.minecraftVersion }}.jar
+          if-no-files-found: error
+
+      # Rolling dev release (fork only): the Actions artifact downloads as a
+      # .zip, so also publish the JAR as a direct-download release asset under
+      # the single rolling `dev-latest` tag (no per-commit tags/releases).
+      - name: Remove previous dev release asset
+        if: github.repository != 'lambda-client/lambda' && github.event_name == 'push'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete-asset dev-latest "lambda-${{ steps.all.outputs.modVersion }}+${{ steps.all.outputs.minecraftVersion }}.jar" --repo "${{ github.repository }}" --yes || true
+
+      - name: Publish rolling dev release
+        if: github.repository != 'lambda-client/lambda' && github.event_name == 'push'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: dev-latest
+          name: Vendetta dev (latest)
+          prerelease: true
+          make_latest: false
+          body: |
+            Latest Vendetta dev build (rolling release, updated on every push).
+
+            - Branch: `${{ github.ref_name }}`
+            - Commit: ${{ github.sha }}
+            - Build run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          files: |
+            build/libs/lambda-${{ steps.all.outputs.modVersion }}+${{ steps.all.outputs.minecraftVersion }}.jar
+
       - name: Get latest version info
-        if: steps.upload-maven.conclusion == 'success' || steps.upload-git.conclusion == 'success'
+        if: github.repository == 'lambda-client/lambda' && (steps.upload-maven.conclusion == 'success' || steps.upload-git.conclusion == 'success')
         run: |
           COMMIT_MESSAGE=$(git log --pretty=format:'- \`%h\` %s' -1 --reverse)
           echo "COMMIT_MESSAGE=${COMMIT_MESSAGE}" >> $GITHUB_ENV
           echo "DEV_VERSION=${{ steps.all.outputs.modVersion }}+${{ steps.all.outputs.minecraftVersion }}-dev.${{ github.run_number }}" >> $GITHUB_ENV
 
       - name: Send Discord build message
-        if: steps.upload-maven.conclusion == 'success' || steps.upload-git.conclusion == 'success'
+        if: github.repository == 'lambda-client/lambda' && (steps.upload-maven.conclusion == 'success' || steps.upload-git.conclusion == 'success')
         run: |
           curl "${{ secrets.WEBHOOK }}" -sS -H "Content-Type:application/json" -X POST -d "{\"content\":null,\"embeds\":[{\"title\":\"Build ${{ github.run_number }}\",\"description\":\"**Branch:** ${{ github.ref_name }}\\n**Changes:**\\n${{ env.COMMIT_MESSAGE }}\",\"url\":\"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\",\"color\":1487872,\"fields\":[{\"name\":\"Artifacts:\",\"value\":\"- [${{ env.DEV_VERSION }}.jar](https://maven.lambda-client.org/dev/com/lambda/lambda/${{ env.DEV_VERSION }}/lambda-${{ env.DEV_VERSION }}.jar)\"}],\"footer\":{\"text\":\"$GITHUB_REPOSITORY\"},\"thumbnail\":{\"url\":\"https://raw.githubusercontent.com/lambda-client/assets/refs/heads/main/lambda%20logo%20banner%20transparent.png\"}}],\"username\":\"Github Actions\",\"avatar_url\":\"https://raw.githubusercontent.com/lambda-client/assets/refs/heads/main/lambda.png\"}"
