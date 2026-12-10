@@ -210,6 +210,10 @@ class BenchmarkSession(
     var state: BenchmarkSessionState = BenchmarkSessionState.IDLE
         private set
 
+    /** The position attempts start from (and repeats reset to), once started. */
+    val startPosition: BlockPos?
+        get() = anchorPos
+
     private val completedAttempts = mutableListOf<BenchmarkAttemptResult>()
 
     private var anchorPos: BlockPos? = null

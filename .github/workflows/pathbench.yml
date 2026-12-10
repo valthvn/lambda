@@ -1,0 +1,170 @@
+name: Pathfinding benchmark (Baritone baseline)
+
+# Ticket 19: measure the pinned Baritone candidate on CI runners (local runs
+# die at client bootstrap under memory pressure). Primary trigger for this
+# branch is a push touching this workflow file, which runs ALL remaining
+# scenarios sequentially in one job. workflow_dispatch is defined for future
+# use after merge (GitHub requires the workflow on the default branch for
+# manual dispatch); its ref input exists for that post-merge shape only.
+# short-mining is excluded: it already has a valid local report.
+
+on:
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: "Scenario to run (all = the four remaining measurements)"
+        required: true
+        type: choice
+        options:
+          - all
+          - long-flat
+          - degraded-terrain
+          - elytra-goal
+          - frequent-repathing
+        default: all
+      repeats:
+        description: "Attempts per scenario"
+        required: true
+        type: string
+        default: "3"
+      ref:
+        description: "Branch to run (only meaningful once this workflow is on the default branch)"
+        required: false
+        type: string
+        default: ticket/19-measure-baritone
+  push:
+    branches:
+      - ticket/19-measure-baritone
+    paths:
+      - .github/workflows/pathbench.yml
+      - run-scenario.sh
+      - src/main/kotlin/com/lambda/pathfinding/benchmark/BenchmarkScenario.kt
+
+permissions:
+  contents: read
+
+env:
+  # Exactly the versions used by the already-valid local short-mining run.
+  PAPER_URL: https://fill-data.papermc.io/v1/objects/5ffef465eeeb5f2a3c23a24419d97c51afd7dbb4923ff42df9a3f58bba1ccfba/paper-1.21.11-132.jar
+  PAPER_SHA256: 5ffef465eeeb5f2a3c23a24419d97c51afd7dbb4923ff42df9a3f58bba1ccfba
+  GRIMAC_URL: https://cdn.modrinth.com/data/LJNGWSvH/versions/5juNo6BJ/grimac-bukkit-2.3.75-078259b.jar
+
+jobs:
+  pathbench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve scenario list and repeats
+        id: resolve
+        env:
+          INPUT_SCENARIO: ${{ inputs.scenario }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "$INPUT_SCENARIO" ] && [ "$INPUT_SCENARIO" != "all" ]; then
+            echo "list=$INPUT_SCENARIO" >> "$GITHUB_OUTPUT"
+          else
+            echo "list=long-flat degraded-terrain elytra-goal frequent-repathing" >> "$GITHUB_OUTPUT"
+          fi
+          echo "repeats=${{ inputs.repeats || '3' }}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Install Xvfb
+        run: |
+          # x11-utils provides xdpyinfo; xfonts-base provides Xvfb's default font.
+          sudo apt-get update
+          sudo apt-get install -y xvfb x11-utils xfonts-base
+          Xvfb -help >/dev/null 2>&1 || true
+
+      - name: Download pinned Paper + GrimAC and write server config
+        run: |
+          set -euo pipefail
+          SERVER_DIR="$GITHUB_WORKSPACE/.pathbench-server"
+          mkdir -p "$SERVER_DIR/plugins"
+          curl -fsSL -o "$SERVER_DIR/paper.jar" "$PAPER_URL"
+          echo "$PAPER_SHA256  $SERVER_DIR/paper.jar" | sha256sum -c -
+          curl -fsSL -o "$SERVER_DIR/plugins/grimac.jar" "$GRIMAC_URL"
+          echo 'eula=true' > "$SERVER_DIR/eula.txt"
+          cat > "$SERVER_DIR/server.properties" <<'EOF'
+          online-mode=false
+          level-type=minecraft:flat
+          generator-settings={"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:dirt","height":2},{"block":"minecraft:grass_block","height":1}],"biome":"minecraft:plains","features":false,"lake":false}
+          gamemode=survival
+          difficulty=peaceful
+          spawn-protection=0
+          enable-rcon=true
+          rcon.port=25575
+          rcon.password=vendetta19
+          max-players=4
+          view-distance=10
+          simulation-distance=10
+          pvp=false
+          server-port=25565
+          motd=Vendetta benchmark
+          EOF
+          cat > "$GITHUB_WORKSPACE/pathbench-rcon.py" <<'PYEOF'
+          import socket, struct, sys
+          def send(sock, rid, rtype, payload):
+              body = struct.pack("<ii", rid, rtype) + payload.encode() + b"\x00\x00"
+              sock.sendall(struct.pack("<i", len(body)) + body)
+          def recv(sock):
+              raw = b""
+              while len(raw) < 4:
+                  chunk = sock.recv(4 - len(raw))
+                  if not chunk: break
+                  raw += chunk
+              (length,) = struct.unpack("<i", raw)
+              data = b""
+              while len(data) < length:
+                  chunk = sock.recv(length - len(data))
+                  if not chunk: break
+                  data += chunk
+              return data
+          sock = socket.create_connection(("127.0.0.1", 25575), timeout=10)
+          send(sock, 1, 3, "vendetta19"); recv(sock)
+          send(sock, 2, 2, " ".join(sys.argv[1:]))
+          print(recv(sock)[8:].split(b"\x00")[0].decode(errors="replace"))
+          PYEOF
+
+      - name: Run scenarios sequentially (RESET_WORLD=1 each)
+        env:
+          WORKTREE: ${{ github.workspace }}
+          SERVER_DIR: ${{ github.workspace }}/.pathbench-server
+          XVFB_BIN: /usr/bin/Xvfb
+          RCON_PY: ${{ github.workspace }}/pathbench-rcon.py
+        run: |
+          set -uo pipefail
+          chmod +x ./run-scenario.sh
+          mkdir -p "$GITHUB_WORKSPACE/pathbench-logs"
+          failed=0
+          for scenario in ${{ steps.resolve.outputs.list }}; do
+            echo "=== scenario: $scenario (repeats=${{ steps.resolve.outputs.repeats }}) ==="
+            RESET_WORLD=1 ./run-scenario.sh "$scenario" "${{ steps.resolve.outputs.repeats }}" \
+              "$GITHUB_WORKSPACE/pathbench-logs/$scenario.log" \
+              || { echo "::warning::scenario $scenario failed (see logs)"; failed=1; }
+          done
+          # The reports are the deliverable; a scenario failure is judged from
+          # its logs, so only fail the job when NO report was produced at all.
+          if [ -z "$(ls run/lambda/path-bench/*.txt 2>/dev/null)" ]; then
+            echo "::error::no benchmark reports produced"
+            exit 1
+          fi
+          exit 0
+
+      - name: Upload benchmark reports and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pathbench-baritone-${{ github.run_number }}
+          path: |
+            run/lambda/path-bench/*.txt
+            pathbench-logs/*.log
+            pathbench-logs/*.report-path
+            .pathbench-server/logs/latest.log
+          if-no-files-found: warn
