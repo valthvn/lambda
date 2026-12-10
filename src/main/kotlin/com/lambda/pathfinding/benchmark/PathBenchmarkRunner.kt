@@ -66,6 +66,14 @@ object PathBenchmarkRunner {
     var lastReport: String? = null
         private set
 
+    /** Lifecycle state of the active session, or null when no session is running. */
+    val activeSessionState: BenchmarkSessionState?
+        get() = session?.state
+
+    /** The position the active session's attempts start from, if any. */
+    val activeStartPosition: BlockPos?
+        get() = session?.startPosition
+
     init {
         listen<TickEvent.Pre>(alwaysListen = true) {
             val current = session ?: return@listen
@@ -80,6 +88,10 @@ object PathBenchmarkRunner {
                 counter.stopMeasurement()
             }
         }
+
+        // Headless auto-run mode stays inert (and registers no listener)
+        // unless vendetta.pathbench.auto names scenarios to run.
+        PathBenchmarkAutoDriver.initialize()
     }
 
     /**

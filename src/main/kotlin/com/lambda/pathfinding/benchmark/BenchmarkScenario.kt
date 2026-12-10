@@ -98,6 +98,25 @@ object BenchmarkScenarios {
     private const val PREPARATION =
         "Preparation (all scenarios): on a local test server (e.g. Paper with GrimAC) in a fresh superflat world, as an operator standing at the origin (your feet position). Run every setup command from there, then start the benchmark from the same spot."
 
+    /**
+     * `/fill` commands covering the relative cuboid (x1,y1,z1)..(x2,y2,z2) with
+     * [block], tiled along z so no single command exceeds the server's
+     * 32768-block fill limit (an oversized fill fails atomically).
+     */
+    private fun tiledFills(x1: Int, y1: Int, z1: Int, x2: Int, y2: Int, z2: Int, block: String): List<String> {
+        val dx = x2 - x1 + 1
+        val dy = y2 - y1 + 1
+        val bandZ = maxOf(1, 32768 / (dx * dy))
+        val commands = mutableListOf<String>()
+        var z = z1
+        while (z <= z2) {
+            val zEnd = minOf(z + bandZ - 1, z2)
+            commands += "/fill ~$x1 ~$y1 ~$z ~$x2 ~$y2 ~$zEnd minecraft:$block"
+            z = zEnd + 1
+        }
+        return commands
+    }
+
     val all: List<BenchmarkScenario> = listOf(
         BenchmarkScenario(
             id = "long-flat",
@@ -108,6 +127,7 @@ object BenchmarkScenarios {
             goalSpecs = listOf(BlockOffsetGoalSpec(512, 0, 0)),
             setupSteps = listOf(
                 PREPARATION,
+                "/forceload add ~-16 ~-16 ~528 ~16",
                 "/fill ~ ~-1 ~-1 ~511 ~-1 ~1 minecraft:stone",
                 "/fill ~ ~ ~-1 ~511 ~3 ~1 minecraft:air",
                 "/setblock ~512 ~ ~2 minecraft:gold_block",
@@ -123,6 +143,7 @@ object BenchmarkScenarios {
             goalSpecs = listOf(BlockOffsetGoalSpec(96, 0, 48)),
             setupSteps = listOf(
                 PREPARATION,
+                "/forceload add ~-16 ~-16 ~112 ~64",
                 "/fill ~ ~-1 ~ ~96 ~-1 ~48 minecraft:stone",
                 "/fill ~8 ~ ~ ~15 ~ ~48 minecraft:dirt",
                 "/fill ~24 ~ ~ ~31 ~1 ~48 minecraft:stone",
@@ -149,13 +170,15 @@ object BenchmarkScenarios {
             setupSteps = listOf(
                 PREPARATION,
                 "Equip an elytra in the chest slot and carry firework rockets; the harness refuses to start without a worn elytra.",
-                "/fill ~ ~-1 ~-10 ~210 ~-1 ~210 minecraft:stone",
-                "/fill ~ ~ ~-10 ~210 ~30 ~210 minecraft:air",
-                "/setblock ~200 ~ ~212 minecraft:gold_block",
-                "/give @s elytra",
-                "/give @s firework_rocket 64",
-                "/gamemode survival"
-            )
+                "/forceload add ~-8 ~-18 ~216 ~216"
+            ) + tiledFills(0, -1, -10, 210, -1, 210, "stone") +
+                tiledFills(0, 0, -10, 210, 30, 210, "air") +
+                listOf(
+                    "/setblock ~200 ~ ~212 minecraft:gold_block",
+                    "/give @s elytra",
+                    "/give @s firework_rocket 64",
+                    "/gamemode survival"
+                )
         ),
         BenchmarkScenario(
             id = "short-mining",

@@ -78,6 +78,52 @@ class BenchmarkScenarioTest {
     }
 
     @Test
+    fun `long-range setups forceload their chunks before filling`() {
+        // Fill commands fail atomically when any target chunk is unloaded, so
+        // setups whose extent outruns the view distance must forceload first.
+        for (id in listOf("long-flat", "degraded-terrain", "elytra-goal")) {
+            val scenario = BenchmarkScenarios.byId(id)!!
+            val commands = scenario.setupSteps.filter { it.startsWith("/") }
+
+            assertTrue(commands.first().startsWith("/forceload add"), "$id must forceload before its fills: $commands")
+
+            // The server refuses forceload areas over 256 chunks; an oversized
+            // guard loads nothing and the fills then fail atomically.
+            val corners = commands.first().removePrefix("/forceload add ").split(" ").map { it.removePrefix("~").toInt() }
+            assertEquals(4, corners.size, "$id forceload must name both corners: ${commands.first()}")
+            val chunksX = Math.floorDiv(corners[2], 16) - Math.floorDiv(corners[0], 16) + 1
+            val chunksZ = Math.floorDiv(corners[3], 16) - Math.floorDiv(corners[1], 16) + 1
+            assertTrue(chunksX * chunksZ <= 256, "$id forceload covers ${chunksX}x$chunksZ chunks, over the 256 limit")
+        }
+
+        // Short-range setups stay inside the loaded radius and need no guard.
+        for (id in listOf("short-mining", "frequent-repathing")) {
+            val scenario = BenchmarkScenarios.byId(id)!!
+
+            assertTrue(
+                scenario.setupSteps.none { it.startsWith("/forceload") },
+                "$id setup is short-range; a forceload guard is not expected"
+            )
+        }
+    }
+
+    @Test
+    fun `every setup fill stays within the server block limit`() {
+        // /fill rejects volumes over 32768 blocks atomically; large setups
+        // must be tiled into multiple commands (see the elytra scenario).
+        for (scenario in BenchmarkScenarios.all) {
+            for (step in scenario.setupSteps.filter { it.startsWith("/fill ") }) {
+                val corners = step.removePrefix("/fill ").split(" ").dropLast(1)
+                    .map { if (it == "~") 0 else it.removePrefix("~").toInt() }
+                assertEquals(6, corners.size, "${scenario.id} fill must name both corners: $step")
+                val volume = (corners[3] - corners[0] + 1) * (corners[4] - corners[1] + 1) * (corners[5] - corners[2] + 1)
+
+                assertTrue(volume in 1..32768, "${scenario.id} fill $step covers $volume blocks, over the 32768 limit")
+            }
+        }
+    }
+
+    @Test
     fun `unknown scenario ids resolve to null`() {
         assertEquals(null, BenchmarkScenarios.byId("highway-to-nowhere"))
         assertEquals(null, BenchmarkScenarios.byId("LONG-FLAT"))
