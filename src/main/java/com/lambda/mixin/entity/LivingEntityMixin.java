@@ -20,7 +20,7 @@ package com.lambda.mixin.entity;
 import com.lambda.Lambda;
 import com.lambda.event.EventFlow;
 import com.lambda.event.events.MovementEvent;
-import com.lambda.interaction.handler.handlers.BaritoneHandler;
+import com.lambda.pathfinding.PathfindingBackend;
 import com.lambda.interaction.handler.handlers.GlideHandler;
 import com.lambda.interaction.manager.managers.rotating.RotationManager;
 import com.lambda.module.modules.movement.Velocity;
@@ -68,7 +68,7 @@ public abstract class LivingEntityMixin extends EntityMixin {
 
     @ModifyExpressionValue(method = "jump", at = @At(value = "INVOKE", target = "Lnet/minecraft/entity/LivingEntity;getYaw()F"))
     float hookModifyJumpYaw(float original) {
-        if (BaritoneHandler.isActive()) return original;
+        if (PathfindingBackend.getActive().isActive()) return original;
 
         if (lambda$instance == Lambda.getMc().player) {
             Float yaw = RotationManager.getMovementYaw();
@@ -94,7 +94,7 @@ public abstract class LivingEntityMixin extends EntityMixin {
      */
     @WrapOperation(method = "calcGlidingVelocity(Lnet/minecraft/util/math/Vec3d;)Lnet/minecraft/util/math/Vec3d;", at = @At(value = "INVOKE", target = "Lnet/minecraft/entity/LivingEntity;getPitch()F"))
     private float hookModifyFallFlyingPitch(LivingEntity entity, Operation<Float> original) {
-        if (BaritoneHandler.isActive()) return original.call(entity);
+        if (PathfindingBackend.getActive().isActive()) return original.call(entity);
 
         Float pitch = RotationManager.getMovementPitch();
         if (entity != Lambda.getMc().player || pitch == null) return original.call(entity);
@@ -125,7 +125,7 @@ public abstract class LivingEntityMixin extends EntityMixin {
      */
     @WrapOperation(method = "tick", at = @At(value = "INVOKE", target = "Lnet/minecraft/entity/LivingEntity;getYaw()F"), slice = @Slice(to = @At(value = "INVOKE", target = "Lnet/minecraft/entity/LivingEntity;getYaw()F", ordinal = 1)))
     private float rotBody(LivingEntity entity, Operation<Float> original) {
-        if (BaritoneHandler.isActive()) return original.call(entity);
+        if (PathfindingBackend.getActive().isActive()) return original.call(entity);
 
         if (lambda$instance != Lambda.getMc().player) {
             return original.call(entity);
@@ -158,7 +158,7 @@ public abstract class LivingEntityMixin extends EntityMixin {
      */
     @WrapOperation(method = "turnHead", at = @At(value = "INVOKE", target = "Lnet/minecraft/entity/LivingEntity;getYaw()F"))
     private float rotHead(LivingEntity entity, Operation<Float> original) {
-        if (BaritoneHandler.isActive()) return original.call(entity);
+        if (PathfindingBackend.getActive().isActive()) return original.call(entity);
 
         if (lambda$instance != Lambda.getMc().player) {
             return original.call(entity);

@@ -23,9 +23,9 @@ import com.lambda.config.settings.comparable.enumSetting
 import com.lambda.config.settings.stringSetting
 import com.lambda.event.events.ChatEvent
 import com.lambda.event.listener.SafeListener.Companion.listen
-import com.lambda.interaction.handler.handlers.BaritoneHandler
 import com.lambda.module.Module
 import com.lambda.module.ModuleTag
+import com.lambda.pathfinding.PathfindingBackend
 import com.lambda.util.NamedEnum
 
 @Suppress("unused")
@@ -41,13 +41,13 @@ object CustomChat : Module(
 
 	init {
 		listen<ChatEvent.Send> {
-			val isBaritone = BaritoneHandler.baritoneSettings?.prefix?.value
+			val isPathfindingCommand = PathfindingBackend.active.commandPrefix
 				?.let { setting -> it.message.startsWith(setting)}
 				?: false
 
 			val isLambda = it.message.startsWith(prefix)
 
-			if (isLambda || isBaritone)
+			if (isLambda || isPathfindingCommand)
 				return@listen
 			
 			val message = "${it.message} ${decoration.block(text.block())}"

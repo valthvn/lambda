@@ -17,17 +17,16 @@
 
 package com.lambda.module.modules.movement.elytrafly
 
-import baritone.api.pathing.goals.GoalGetToBlock
 import com.lambda.config.Config
 import com.lambda.config.ConfigBlock
 import com.lambda.config.settings.comparable.boolSetting
 import com.lambda.config.settings.numeric.doubleSetting
 import com.lambda.config.settings.numeric.intSetting
 import com.lambda.context.SafeContext
-import com.lambda.interaction.handler.handlers.BaritoneHandler
 import com.lambda.module.modules.hud.Speedometer
 import com.lambda.module.modules.movement.airjump.AirJump
 import com.lambda.module.modules.movement.elytrafly.ElytraFly.FlyMode
+import com.lambda.pathfinding.PathfindingBackend
 import com.lambda.threading.runGameScheduled
 import com.lambda.util.BlockUtils.blockState
 import com.lambda.util.CommunicationUtils.logError
@@ -39,13 +38,13 @@ import com.lambda.util.math.isLoaded
 import com.lambda.util.world.raycast.InteractionMask
 import com.lambda.util.world.raycast.RayCastUtils.blockResult
 import com.lambda.util.world.raycast.RayCastUtils.rayCast
-import net.minecraft.util.math.Vec3d
-import net.minecraft.world.RaycastContext
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import net.minecraft.util.math.Vec3d
+import net.minecraft.world.RaycastContext
 
 abstract class ObstaclePassingMode(
 	override val c: Config,
@@ -60,7 +59,7 @@ abstract class ObstaclePassingMode(
 		onEnable { startPos = player.pos }
 		onDisable {
 			passingToPos = null
-			if (passerConfig.passObstacles) BaritoneHandler.cancel()
+			if (passerConfig.passObstacles) PathfindingBackend.active.cancel()
 		}
 		onFlag {
 			if (!passerConfig.passObstacles || !passerConfig.walkWhenFlagged) return@onFlag
@@ -76,13 +75,13 @@ abstract class ObstaclePassingMode(
 	}
 
 	fun SafeContext.handlePassingObstacles(): Boolean {
-		if (!BaritoneHandler.baritoneAvailable) {
+		if (!PathfindingBackend.active.isAvailable) {
 			logError("Obstacle passing requires baritone to be installed!")
 			ElytraFly.disable()
 			return true
 		}
 
-		if (!BaritoneHandler.isActive) passingToPos = null
+		if (!PathfindingBackend.active.isActive) passingToPos = null
 
 		if (!passerConfig.passObstacles) return false
 
@@ -94,11 +93,11 @@ abstract class ObstaclePassingMode(
 
 		passingToPos?.let { passingTo ->
 			if (passingTo distSq startPos < playerPos distSq startPos) {
-				// Baritone stops beside a GoalGetToBlock's block, so count beside as there
-				val atClosestPoint = GoalGetToBlock(closestLinePoint.blockPos).isInGoal(player.blockPos)
+				// Pathing stops beside a get-to-block goal's block, so count beside as there
+				val atClosestPoint = PathfindingBackend.active.goalGetToBlock(closestLinePoint.blockPos).isInGoal(player.blockPos)
 				if (!atClosestPoint) pathToValidPoint(closestLinePoint, snappedDir, false)
 				else {
-					BaritoneHandler.cancel()
+					PathfindingBackend.active.cancel()
 					passingToPos = null
 					return@let
 				}
@@ -135,7 +134,7 @@ abstract class ObstaclePassingMode(
 			return true
 		}
 
-		if (BaritoneHandler.isActive) return true
+		if (PathfindingBackend.active.isActive) return true
 
 		return false
 	}
@@ -179,7 +178,7 @@ abstract class ObstaclePassingMode(
 
 	private fun passTo(pos: Vec3d) {
 		passingToPos = pos
-		BaritoneHandler.setGoalAndPath(GoalGetToBlock(pos.blockPos))
+		PathfindingBackend.active.setGoalAndPath(PathfindingBackend.active.goalGetToBlock(pos.blockPos))
 	}
 
 	protected fun Vec3d.findClosestPointOnLine(snappedDirection: Vec3d): Vec3d {

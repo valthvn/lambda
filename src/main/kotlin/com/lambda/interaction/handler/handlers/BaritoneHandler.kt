@@ -17,15 +17,7 @@
 
 package com.lambda.interaction.handler.handlers
 
-import baritone.api.BaritoneAPI
-import baritone.api.IBaritone
 import baritone.api.Settings
-import baritone.api.command.ICommand
-import baritone.api.command.argument.IArgConsumer
-import baritone.api.pathing.goals.Goal
-import baritone.api.pathing.goals.GoalBlock
-import baritone.api.utils.input.Input
-import com.lambda.Lambda.mc
 import com.lambda.config.Config
 import com.lambda.config.ConfigBlock
 import com.lambda.config.Group
@@ -48,131 +40,29 @@ import com.lambda.config.settings.numeric.intSetting
 import com.lambda.config.settings.numeric.longSetting
 import com.lambda.config.settings.stringSetting
 import com.lambda.context.Automated
-import com.lambda.module.modules.render.Freecam
+import com.lambda.pathfinding.BaritonePathfindingBackend
 import com.lambda.util.BlockUtils.blockPos
 import net.minecraft.util.BlockMirror
 import net.minecraft.util.BlockRotation
-import java.util.stream.Stream
 
 @Suppress("unused")
 object BaritoneHandler : Config(
     "baritone",
 	LambdaCategory
 ), Automated by AutomationConfig.DEFAULT {
-    val baritoneAvailable by lazy {
-        runCatching {
-            Class.forName("baritone.api.BaritoneAPI")
-            true
-        }.getOrDefault(false)
-    }
-
-    private val baritone = if (baritoneAvailable) BaritoneAPI.getProvider() else null
-    val baritoneSettings: Settings? = if (baritoneAvailable) BaritoneAPI.getSettings() else null
+    // Pathing itself lives behind the Pathfinding Backend interface (see
+    // com.lambda.pathfinding); this config only holds the handler's own
+    // settings and the backend command registration Baritone needs.
 
     // The new config system, as its using reflections to gather metadata about the settings before registering them, does not allow for nullability.
     // Partially because it would be a lot of work to account for all edge cases, but also because we use the by keyword to register ConfigBlock's as delegates.
     // This doesnt allow for nullability either.
-//    val settings by baritoneSettings?.let { configBlock(BaritoneConfigSettings(this, it)) }
+//    val settings by BaritonePathfindingBackend.baritoneSettings?.let { configBlock(BaritoneConfigSettings(this, it)) }
     private const val ROTATION_TAB = "Rotation"
     @Tab(ROTATION_TAB) override val rotationConfig by configBlock(RotationSettings(this))
 
-    @JvmStatic
-    val primary: IBaritone? = baritone?.primaryBaritone
-
-    private var ownedGoal: Goal? = null
-    private var goalOwner: Any? = null
-
     init {
-        val commands = primary?.commandManager
-        commands?.getCommand("come")?.let { come ->
-            commands.registry.unregister(come)
-            commands.registry.register(FreecamComeCommand(come))
-        }
-    }
-
-    /**
-     * Whether Baritone is currently pathing
-     */
-    val isPathing: Boolean
-        get() = baritoneAvailable && primary?.pathingBehavior?.isPathing == true
-
-    /**
-     * Whether Baritone is breaking a block
-     */
-    val isBreaking: Boolean
-        get() = baritoneAvailable && primary?.inputOverrideHandler?.isInputForcedDown(Input.CLICK_LEFT) == true
-
-    /**
-     * Whether Baritone is active (pathing, calculating goal, etc.)
-     */
-    @JvmStatic val isActive: Boolean
-        get() = baritoneAvailable &&
-                (primary?.customGoalProcess?.isActive == true ||
-                        primary?.pathingBehavior?.isPathing == true ||
-                        primary?.pathingControlManager?.mostRecentInControl()?.orElse(null)?.isActive == true ||
-                        primary?.elytraProcess?.isActive == true)
-
-    /**
-     * Sets the current Baritone goal and starts pathing
-     */
-    fun setGoalAndPath(goal: Goal, owner: Any? = null) {
-        if (!baritoneAvailable) return
-        primary?.customGoalProcess?.setGoalAndPath(goal)
-        ownedGoal = goal
-        goalOwner = owner
-    }
-
-    /**
-     * Sets the current Baritone goal without starting pathing
-     */
-    fun setGoal(goal: Goal) {
-        if (!baritoneAvailable || primary?.elytraProcess?.isLoaded != true) return
-	    primary.customGoalProcess?.goal = goal
-    }
-
-    fun setGoalAndElytraPath(goal: Goal) {
-        if (!baritoneAvailable || primary?.elytraProcess?.isLoaded != true) return
-        primary.elytraProcess?.pathTo(goal)
-    }
-
-    /**
-     * Force cancel Baritone
-     */
-    fun cancel() {
-        if (!baritoneAvailable) return
-        primary?.pathingBehavior?.cancelEverything()
-        primary?.elytraProcess?.resetState()
-        ownedGoal = null
-        goalOwner = null
-    }
-
-    fun cancel(owner: Any) {
-        if (goalOwner !== owner) return
-        if (primary?.customGoalProcess?.goal !== ownedGoal) return
-        cancel()
-    }
-
-    /**
-     * Baritone's own #come, heading to the Freecam camera instead while Freecam is on
-     */
-    private class FreecamComeCommand(private val come: ICommand) : ICommand {
-        override fun execute(label: String, args: IArgConsumer) {
-            if (Freecam.isEnabled) {
-                args.requireMax(0)
-                setGoalAndPath(GoalBlock(mc.gameRenderer.camera.blockPos))
-                logDirect("Coming")
-            } else {
-                come.execute(label, args)
-            }
-        }
-
-        override fun tabComplete(label: String, args: IArgConsumer): Stream<String> = come.tabComplete(label, args)
-
-        override fun getShortDesc(): String = come.shortDesc
-
-        override fun getLongDesc(): List<String> = come.longDesc
-
-        override fun getNames(): List<String> = come.names
+        BaritonePathfindingBackend.registerFreecamComeCommand()
     }
 
     class BaritoneConfigSettings(

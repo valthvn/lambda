@@ -17,7 +17,6 @@
 
 package com.lambda.module.modules.world
 
-import baritone.api.pathing.goals.GoalBlock
 import com.lambda.config.Group
 import com.lambda.config.automation.setDefaultAutomationConfig
 import com.lambda.config.blocks.WorldLineSettings
@@ -42,7 +41,6 @@ import com.lambda.interaction.container.containers.InventoryContainer
 import com.lambda.interaction.container.selection.StackSelection
 import com.lambda.interaction.container.selection.select
 import com.lambda.interaction.container.selection.stackSelection
-import com.lambda.interaction.handler.handlers.BaritoneHandler
 import com.lambda.interaction.handler.handlers.ContainerHandler.findSlot
 import com.lambda.interaction.manager.managers.hotbar.hotbarRequest
 import com.lambda.interaction.manager.managers.inventory.inventoryRequest
@@ -52,6 +50,7 @@ import com.lambda.module.modules.world.AutoPortal.PosHandler.currAnchorPos
 import com.lambda.module.modules.world.AutoPortal.PosHandler.obiPositions
 import com.lambda.module.modules.world.AutoPortal.PosHandler.portalPositions
 import com.lambda.module.modules.world.AutoPortal.PosHandler.prevAnchorPos
+import com.lambda.pathfinding.PathfindingBackend
 import com.lambda.task.Task
 import com.lambda.task.TaskMarker
 import com.lambda.task.start
@@ -303,7 +302,7 @@ object AutoPortal : Module(
 					}
 					swapPacket()
 					if (walkIn) {
-						BaritoneHandler.setGoalAndPath(GoalBlock(currAnchorPos.up()))
+						PathfindingBackend.active.setGoalAndPath(PathfindingBackend.active.goalBlock(currAnchorPos.up()))
 					}
 					success()
 				}

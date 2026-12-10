@@ -19,7 +19,7 @@ package com.lambda.mixin.entity;
 
 import com.lambda.event.EventFlow;
 import com.lambda.event.events.*;
-import com.lambda.interaction.handler.handlers.BaritoneHandler;
+import com.lambda.pathfinding.PathfindingBackend;
 import com.lambda.interaction.manager.managers.rotating.RotationManager;
 import com.lambda.module.modules.movement.NoJumpCooldown;
 import com.lambda.module.modules.movement.elytrafly.ElytraFly;
@@ -74,7 +74,7 @@ public abstract class ClientPlayerEntityMixin extends AbstractClientPlayerEntity
 
     @Inject(method = "tick", at = @At("HEAD"))
     private void injectTick(CallbackInfo ci, @Share(namespace = "shared_rotations", value = "target_rotation") final LocalRef<Vec2f> targetRotation) {
-        if (BaritoneHandler.isActive()) return;
+        if (PathfindingBackend.getActive().isActive()) return;
 
         if (RotationManager.getRequests().stream().anyMatch(Objects::nonNull)) {
             final var activeRotation = RotationManager.getActiveRotation();
@@ -103,7 +103,7 @@ public abstract class ClientPlayerEntityMixin extends AbstractClientPlayerEntity
     void wrapTick(Input input, Operation<Void> original) {
         original.call(input);
         RotationManager.processRotations();
-        if (!BaritoneHandler.isActive()) {
+        if (!PathfindingBackend.getActive().isActive()) {
             RotationManager.redirectStrafeInputs(input);
         }
         EventFlow.post(new MovementEvent.InputUpdate(input));
@@ -116,7 +116,7 @@ public abstract class ClientPlayerEntityMixin extends AbstractClientPlayerEntity
 
     @ModifyExpressionValue(method = "sendMovementPackets", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/network/ClientPlayerEntity;getYaw()F"))
     private float modifyGetYaw(float original) {
-        if (BaritoneHandler.isActive()) return original;
+        if (PathfindingBackend.getActive().isActive()) return original;
 
         final var yaw = RotationManager.getHeadYaw();
         return yaw != null ? yaw : original;
@@ -124,7 +124,7 @@ public abstract class ClientPlayerEntityMixin extends AbstractClientPlayerEntity
 
     @ModifyExpressionValue(method = "sendMovementPackets", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/network/ClientPlayerEntity;getPitch()F"))
     private float modifyGetPitch(float original) {
-        if (BaritoneHandler.isActive()) return original;
+        if (PathfindingBackend.getActive().isActive()) return original;
 
         final var pitch = RotationManager.getHeadPitch();
         return pitch != null ? pitch : original;
@@ -145,7 +145,7 @@ public abstract class ClientPlayerEntityMixin extends AbstractClientPlayerEntity
 
     @Inject(method = "sendMovementPackets", at = @At("TAIL"))
     private void injectSendMovementPacketsReturn(CallbackInfo ci) {
-        if (!BaritoneHandler.isActive()) { RotationManager.onRotationSend(); }
+        if (!PathfindingBackend.getActive().isActive()) { RotationManager.onRotationSend(); }
         EventFlow.post(new PlayerPacketEvent.Post());
     }
 
@@ -170,12 +170,12 @@ public abstract class ClientPlayerEntityMixin extends AbstractClientPlayerEntity
 
     @WrapOperation(method = "tick", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/network/ClientPlayerEntity;getYaw()F"))
     float wrapGetYaw(ClientPlayerEntity instance, Operation<Float> original) {
-        return BaritoneHandler.isActive() ? original.call(instance) : Objects.requireNonNullElse(RotationManager.getHandYaw(), original.call(instance));
+        return PathfindingBackend.getActive().isActive() ? original.call(instance) : Objects.requireNonNullElse(RotationManager.getHandYaw(), original.call(instance));
     }
 
     @WrapOperation(method = "tick", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/network/ClientPlayerEntity;getPitch()F"))
     float wrapGetPitch(ClientPlayerEntity instance, Operation<Float> original) {
-        return BaritoneHandler.isActive() ? original.call(instance) : Objects.requireNonNullElse(RotationManager.getHandPitch(), original.call(instance));
+        return PathfindingBackend.getActive().isActive() ? original.call(instance) : Objects.requireNonNullElse(RotationManager.getHandPitch(), original.call(instance));
     }
 
     @Inject(method = "swingHand", at = @At("HEAD"), cancellable = true)

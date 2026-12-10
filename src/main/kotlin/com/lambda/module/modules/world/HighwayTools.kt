@@ -39,7 +39,6 @@ import com.lambda.interaction.container.selection.StackSelection
 import com.lambda.interaction.container.selection.mutate
 import com.lambda.interaction.container.selection.select
 import com.lambda.interaction.container.selection.stackSelection
-import com.lambda.interaction.handler.handlers.BaritoneHandler
 import com.lambda.interaction.handler.handlers.ContainerHandler.count
 import com.lambda.interaction.handler.handlers.ContainerHandler.findSlots
 import com.lambda.interaction.handler.handlers.ContainerHandler.findStacks
@@ -47,6 +46,7 @@ import com.lambda.interaction.handler.handlers.ContainerHandler.stacksAvailable
 import com.lambda.interaction.manager.managers.rotating.rotationRequest
 import com.lambda.module.Module
 import com.lambda.module.ModuleTag
+import com.lambda.pathfinding.PathfindingBackend
 import com.lambda.task.Task
 import com.lambda.task.TaskMarker
 import com.lambda.task.start
@@ -184,7 +184,7 @@ object HighwayTools : Module(
 			moveTask = null
 			moveTarget = null
 			distanceMoved = 0
-			BaritoneHandler.cancel()
+			PathfindingBackend.active.cancel()
 		}
 	}
 

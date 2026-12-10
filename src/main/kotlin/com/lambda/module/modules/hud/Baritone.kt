@@ -22,9 +22,9 @@ import androidx.compose.runtime.getValue
 import com.lambda.gui.core.observe
 import com.lambda.gui.hud.HudText
 import com.lambda.interaction.construction.simulation.BuildGoal
-import com.lambda.interaction.handler.handlers.BaritoneHandler
 import com.lambda.module.HudModule
 import com.lambda.module.ModuleTag
+import com.lambda.pathfinding.PathfindingBackend
 
 @Suppress("unused")
 object Baritone : HudModule(
@@ -39,8 +39,8 @@ object Baritone : HudModule(
 	}
 
 	private fun status(): String {
-		if (!BaritoneHandler.baritoneAvailable) return "Baritone is not loaded"
-		return when (val goal = BaritoneHandler.primary?.customGoalProcess?.goal) {
+		if (!PathfindingBackend.active.isAvailable) return "Baritone is not loaded"
+		return when (val goal = PathfindingBackend.active.currentGoal) {
 			null -> "No Baritone Process Running"
 			is BuildGoal -> "Lambda Simulation: ${goal.sim}"
 			else -> "Baritone: $goal"

@@ -17,22 +17,21 @@
 
 package com.lambda.module.modules.movement
 
-import baritone.api.pathing.goals.GoalXZ
 import com.lambda.config.settings.comparable.boolSetting
 import com.lambda.config.settings.complex.blockPosSetting
 import com.lambda.config.settings.numeric.intSetting
 import com.lambda.context.SafeContext
 import com.lambda.event.events.TickEvent
 import com.lambda.event.listener.SafeListener.Companion.listen
-import com.lambda.interaction.handler.handlers.BaritoneHandler
 import com.lambda.interaction.manager.managers.rotating.rotationRequest
 import com.lambda.module.Module
 import com.lambda.module.ModuleTag
+import com.lambda.pathfinding.PathfindingBackend
 import com.lambda.util.BlockPosIterators
 import com.lambda.util.extension.isNether
 import com.lambda.util.player.RotationUtils.lookAt
-import net.minecraft.util.math.BlockPos
 import kotlin.math.sqrt
+import net.minecraft.util.math.BlockPos
 
 @Suppress("unused")
 object AutoSpiral : Module(
@@ -63,7 +62,7 @@ object AutoSpiral : Module(
 		onDisable {
 			iterator = null
 			currentWaypoint = null
-			BaritoneHandler.cancel()
+			PathfindingBackend.active.cancel()
 		}
 
 		listen<TickEvent.Pre> {
@@ -99,9 +98,9 @@ object AutoSpiral : Module(
 			val scaled = pos.multiply(spiralSpacing)
 			val w = scaled.add(center)
 			if (world.isNether) {
-				BaritoneHandler.setGoalAndElytraPath(GoalXZ(w.x, w.z))
+				PathfindingBackend.active.setGoalAndElytraPath(PathfindingBackend.active.goalXZ(w.x, w.z))
 			} else {
-				if (setBaritoneGoal) BaritoneHandler.setGoal(GoalXZ(w.x, w.z))
+				if (setBaritoneGoal) PathfindingBackend.active.setGoal(PathfindingBackend.active.goalXZ(w.x, w.z))
 			}
 			currentWaypoint = w
 		}

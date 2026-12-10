@@ -17,12 +17,11 @@
 
 package com.lambda.module.modules.debug
 
-import baritone.api.pathing.goals.GoalXZ
 import com.lambda.event.events.TickEvent
 import com.lambda.event.listener.SafeListener.Companion.listen
-import com.lambda.interaction.handler.handlers.BaritoneHandler
 import com.lambda.module.Module
 import com.lambda.module.ModuleTag
+import com.lambda.pathfinding.PathfindingBackend
 
 @Suppress("unused")
 object BaritoneTest : Module(
@@ -32,11 +31,11 @@ object BaritoneTest : Module(
 ) {
     init {
         listen<TickEvent.Pre> {
-            BaritoneHandler.setGoalAndPath(GoalXZ(0, 0))
+            PathfindingBackend.active.setGoalAndPath(PathfindingBackend.active.goalXZ(0, 0))
         }
 
         onDisable {
-            BaritoneHandler.cancel()
+            PathfindingBackend.active.cancel()
         }
     }
 }

@@ -43,11 +43,11 @@ import com.lambda.interaction.construction.simulation.result.results.InteractRes
 import com.lambda.interaction.construction.simulation.result.results.PreSimResult
 import com.lambda.interaction.construction.simulation.sim
 import com.lambda.interaction.construction.simulation.simLimited
-import com.lambda.interaction.handler.handlers.BaritoneHandler
 import com.lambda.interaction.manager.managers.breaking.BreakRequestBuilder
 import com.lambda.interaction.manager.managers.breaking.breakRequest
 import com.lambda.interaction.manager.managers.interacting.InteractRequestBuilder
 import com.lambda.interaction.manager.managers.interacting.interactRequest
+import com.lambda.pathfinding.PathfindingBackend
 import com.lambda.task.Task
 import com.lambda.task.TaskMarker
 import com.lambda.task.tasks.wrappers.softFail
@@ -60,6 +60,10 @@ import com.lambda.util.EntityUtils.getPositionsWithinBox
 import com.lambda.util.FormattingUtils.format
 import com.lambda.util.extension.Structure
 import com.lambda.util.math.dist
+import java.util.*
+import java.util.concurrent.ConcurrentLinkedQueue
+import kotlin.coroutines.cancellation.CancellationException
+import kotlin.math.sqrt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import net.minecraft.block.BlockState
@@ -68,10 +72,6 @@ import net.minecraft.network.packet.s2c.play.ChunkDeltaUpdateS2CPacket
 import net.minecraft.network.packet.s2c.play.EntityPositionS2CPacket
 import net.minecraft.network.packet.s2c.play.PlayerPositionLookS2CPacket
 import net.minecraft.util.math.BlockPos
-import java.util.*
-import java.util.concurrent.ConcurrentLinkedQueue
-import kotlin.coroutines.cancellation.CancellationException
-import kotlin.math.sqrt
 
 @TaskMarker
 fun Automated.build(
@@ -161,7 +161,7 @@ class BuildTask @TaskMarker internal constructor(
 		apply { preTickCallbacks.add(callback) }
 
 	init {
-		onCompletion { BaritoneHandler.cancel(this@BuildTask) }
+		onCompletion { PathfindingBackend.active.cancel(this@BuildTask) }
 
 		listen<TickEvent.Post> {
 			if (checkEmpty() || !async) return@listen
@@ -316,11 +316,11 @@ class BuildTask @TaskMarker internal constructor(
 				if (!buildConfig.pathing) return
 				val sim = blueprint.simulation()
 				val goal = BuildGoal(sim, player.blockPos)
-				BaritoneHandler.setGoalAndPath(goal, this@BuildTask)
+				PathfindingBackend.active.setGoalAndPath(goal, this@BuildTask)
 			}
 
 			is Navigable -> {
-				if (buildConfig.pathing) BaritoneHandler.setGoalAndPath(result.goal ?: return, this@BuildTask)
+				if (buildConfig.pathing) PathfindingBackend.active.setGoalAndPath(result.goal ?: return, this@BuildTask)
 			}
 
 			is Contextual -> {

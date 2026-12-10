@@ -18,7 +18,7 @@
 package com.lambda.util
 
 import com.lambda.context.SafeContext
-import com.lambda.interaction.handler.handlers.BaritoneHandler
+import com.lambda.pathfinding.PathfindingBackend
 import com.lambda.util.BlockUtils.blockState
 import com.lambda.util.BlockUtils.isNotEmpty
 import com.lambda.util.math.MathUtils.ceilToInt
@@ -38,11 +38,11 @@ object PlayerBuildLayerUtils {
 
 		if (flattenMode == FlattenMode.Staircase) {
 			val up = pos.up()
-			if ((blockState(up).isNotEmpty && (!baritoneSelection || (isInBaritoneSelection(up) == !baritoneSelectionInverted))) ||
-				(blockState(up.east()).isNotEmpty && (!baritoneSelection || (isInBaritoneSelection(up.east()) == !baritoneSelectionInverted))) ||
-				(blockState(up.south()).isNotEmpty && (!baritoneSelection || (isInBaritoneSelection(up.south()) == !baritoneSelectionInverted))) ||
-				(blockState(up.west()).isNotEmpty && (!baritoneSelection || (isInBaritoneSelection(up.west()) == !baritoneSelectionInverted))) ||
-				(blockState(up.north()).isNotEmpty && (!baritoneSelection || (isInBaritoneSelection(up.north()) == !baritoneSelectionInverted)))
+			if ((blockState(up).isNotEmpty && (!baritoneSelection || (isInSelection(up) == !baritoneSelectionInverted))) ||
+				(blockState(up.east()).isNotEmpty && (!baritoneSelection || (isInSelection(up.east()) == !baritoneSelectionInverted))) ||
+				(blockState(up.south()).isNotEmpty && (!baritoneSelection || (isInSelection(up.south()) == !baritoneSelectionInverted))) ||
+				(blockState(up.west()).isNotEmpty && (!baritoneSelection || (isInSelection(up.west()) == !baritoneSelectionInverted))) ||
+				(blockState(up.north()).isNotEmpty && (!baritoneSelection || (isInSelection(up.north()) == !baritoneSelectionInverted)))
 			) { return false }
 		}
 
@@ -71,14 +71,8 @@ object PlayerBuildLayerUtils {
 				(zeroedPos.z > 0 && smartFlattenDir == Direction.NORTH)
 	}
 
-	fun isInBaritoneSelection(pos: BlockPos) =
-		BaritoneHandler.primary?.selectionManager?.selections?.any {
-			val min = it.min()
-			val max = it.max()
-			pos.x >= min.x && pos.x <= max.x &&
-					pos.y >= min.y && pos.y <= max.y &&
-					pos.z >= min.z && pos.z <= max.z
-		} ?: false
+	fun isInSelection(pos: BlockPos) =
+		PathfindingBackend.active.isInSelection(pos)
 
 	fun inSchematic(pos: BlockPos): Boolean {
 		val placementManager = DataManager.getSchematicPlacementManager()

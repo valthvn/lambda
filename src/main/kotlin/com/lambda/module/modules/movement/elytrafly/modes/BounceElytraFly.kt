@@ -28,7 +28,6 @@ import com.lambda.event.events.MovementEvent
 import com.lambda.event.events.PacketEvent
 import com.lambda.event.events.TickEvent
 import com.lambda.event.listener.SafeListener.Companion.listen
-import com.lambda.interaction.handler.handlers.BaritoneHandler
 import com.lambda.interaction.handler.handlers.GlideHandler
 import com.lambda.interaction.manager.managers.rotating.RotationManager
 import com.lambda.interaction.manager.managers.rotating.rotationRequest
@@ -37,6 +36,7 @@ import com.lambda.module.modules.movement.elytrafly.ElytraFly.FlyMode
 import com.lambda.module.modules.movement.elytrafly.ElytraFly.fakeFly
 import com.lambda.module.modules.movement.elytrafly.ObstaclePassingMode
 import com.lambda.module.modules.movement.elytrafly.PasserSettings
+import com.lambda.pathfinding.PathfindingBackend
 import com.lambda.threading.runSafe
 import com.lambda.util.PacketUtils.sendPacketSilently
 import com.lambda.util.SpeedUnit
@@ -45,6 +45,11 @@ import com.lambda.util.math.distSq
 import com.lambda.util.math.minus
 import com.lambda.util.player.PlayerUtils.canTakeoff
 import com.lambda.util.player.PlayerUtils.needsTakeoffJump
+import java.util.*
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
 import net.minecraft.client.input.KeyboardInput.getMovementMultiplier
 import net.minecraft.client.network.ClientPlayerEntity
 import net.minecraft.entity.Entity
@@ -56,11 +61,6 @@ import net.minecraft.network.packet.c2s.play.TeleportConfirmC2SPacket
 import net.minecraft.util.PlayerInput
 import net.minecraft.util.math.Vec2f
 import net.minecraft.util.math.Vec3d
-import java.util.*
-import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.pow
-import kotlin.math.sin
 
 class BounceElytraFly(
 	override val c: Config
@@ -116,7 +116,7 @@ class BounceElytraFly(
 	private val flightPaused
 		get() = !pauseTimer.hasSurpassed(flagPause) || bouncingStopped
 	private val bouncingStopped
-		get() = interrupting || BaritoneHandler.isActive
+		get() = interrupting || PathfindingBackend.active.isActive
 
 	private val SafeContext.queuePackets
 		get() = fakeLag && player.isGliding && (!yMotionSetting || !onYMotionAngle) &&

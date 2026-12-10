@@ -20,7 +20,7 @@ package com.lambda.mixin.entity;
 import com.lambda.Lambda;
 import com.lambda.event.EventFlow;
 import com.lambda.event.events.MovementEvent;
-import com.lambda.interaction.handler.handlers.BaritoneHandler;
+import com.lambda.pathfinding.PathfindingBackend;
 import com.lambda.interaction.handler.handlers.GlideHandler;
 import com.lambda.interaction.manager.managers.rotating.RotationManager;
 import com.lambda.module.modules.player.Reach;
@@ -43,7 +43,7 @@ public abstract class PlayerEntityMixin {
 
     @WrapOperation(method = "tickMovement", at = @At(value = "INVOKE", target = "Lnet/minecraft/entity/player/PlayerEntity;getYaw()F"))
     private float wrapHeadYaw(PlayerEntity instance, Operation<Float> original) {
-        if (BaritoneHandler.isActive()) return original.call(instance);
+        if (PathfindingBackend.getActive().isActive()) return original.call(instance);
 
         if ((Object) this != Lambda.getMc().player) {
             return original.call(instance);

@@ -17,8 +17,6 @@
 
 package com.lambda.interaction.construction.simulation.result.results
 
-import baritone.api.pathing.goals.GoalBlock
-import baritone.api.pathing.goals.GoalInverted
 import com.lambda.graphics.mc.RenderBuilder
 import com.lambda.graphics.mc.builder.box
 import com.lambda.interaction.construction.simulation.context.InteractContext
@@ -28,7 +26,8 @@ import com.lambda.interaction.construction.simulation.result.Dependent
 import com.lambda.interaction.construction.simulation.result.Drawable
 import com.lambda.interaction.construction.simulation.result.Navigable
 import com.lambda.interaction.construction.simulation.result.Rank
-import com.lambda.interaction.handler.handlers.BaritoneHandler
+import com.lambda.pathfinding.PathfindingBackend
+import java.awt.Color
 import net.minecraft.block.BlockState
 import net.minecraft.entity.Entity
 import net.minecraft.item.Item
@@ -37,7 +36,6 @@ import net.minecraft.util.math.BlockPos
 import net.minecraft.util.math.Box
 import net.minecraft.util.math.Direction
 import net.minecraft.util.math.Vec3d
-import java.awt.Color
 
 /**
  * [InteractResult] represents the result of a placement simulation.
@@ -106,7 +104,7 @@ sealed class InteractResult : BuildResult() {
         override val pos: BlockPos
     ) : Navigable, InteractResult() {
         override val rank = Rank.PlaceBlockedByPlayer
-        override val goal = if (BaritoneHandler.baritoneAvailable) GoalInverted(GoalBlock(pos)) else null
+        override val goal = if (PathfindingBackend.active.isAvailable) PathfindingBackend.active.goalInverted(PathfindingBackend.active.goalBlock(pos)) else null
     }
 
     /**
