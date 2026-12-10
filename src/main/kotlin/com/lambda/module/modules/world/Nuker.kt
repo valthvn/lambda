@@ -43,8 +43,8 @@ import com.lambda.util.BlockUtils.blockState
 import com.lambda.util.CommunicationUtils.info
 import com.lambda.util.InputUtils.isSatisfied
 import com.lambda.util.PlayerBuildLayerUtils.FlattenMode
-import com.lambda.util.PlayerBuildLayerUtils.isInBaritoneSelection
 import com.lambda.util.PlayerBuildLayerUtils.isInFlatten
+import com.lambda.util.PlayerBuildLayerUtils.isInSelection
 import net.minecraft.block.Block
 import net.minecraft.block.Blocks
 import net.minecraft.util.math.BlockPos
@@ -130,7 +130,7 @@ object Nuker : Module(
 				.map { it.blockPos }
 				.asSequence()
 				.filter { !world.isAir(it) }
-				.filter { !baritoneSelection || isInBaritoneSelection(it) != inverseSelection }
+				.filter { !baritoneSelection || isInSelection(it) != inverseSelection }
 				.filter { isInFlatten(it, flattenMode, sneakLowersFlatten, baritoneSelection, inverseSelection) }
 				.filter { isWithinDigDirection(it) }
 				.filter { isValidTarget(it) }

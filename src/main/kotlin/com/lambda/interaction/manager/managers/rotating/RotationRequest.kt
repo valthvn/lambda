@@ -19,7 +19,6 @@ package com.lambda.interaction.manager.managers.rotating
 
 import com.lambda.context.Automated
 import com.lambda.context.SafeContext
-import com.lambda.interaction.handler.handlers.BaritoneHandler
 import com.lambda.interaction.manager.ManagerDslMarker
 import com.lambda.interaction.manager.Request
 import com.lambda.interaction.manager.managers.rotating.IRotationRequest.Full
@@ -28,6 +27,7 @@ import com.lambda.interaction.manager.managers.rotating.IRotationRequest.Yaw
 import com.lambda.interaction.manager.managers.rotating.Rotation.Companion.dist
 import com.lambda.interaction.manager.managers.rotating.Rotation.Companion.rotation
 import com.lambda.interaction.manager.managers.rotating.Rotation.Companion.wrap
+import com.lambda.pathfinding.PathfindingBackend
 import com.lambda.threading.runSafe
 import com.lambda.util.collections.UpdatableLazy
 import com.lambda.util.collections.updatableLazy
@@ -81,7 +81,7 @@ interface IRotationRequest : Automated {
 		override fun done(match: Rotation) =
 			runSafe {
 				val rot =
-					if (BaritoneHandler.isActive) player.rotation
+					if (PathfindingBackend.active.isActive) player.rotation
 					else match
 				val delta = rot.yaw - (yaw.value ?: return@runSafe false)
 				val wrappedDelta = ((delta + 180) % 360 + 360) % 360 - 180
@@ -107,7 +107,7 @@ interface IRotationRequest : Automated {
 		override fun done(match: Rotation) =
 			runSafe {
 				val rot =
-					if (BaritoneHandler.isActive) player.rotation
+					if (PathfindingBackend.active.isActive) player.rotation
 					else match
 				abs(rot.pitch - (pitch.value ?: return@runSafe false)) <= 0.001
 			} == true
@@ -133,7 +133,7 @@ interface IRotationRequest : Automated {
 		override fun done(match: Rotation) =
 			runSafe {
 				val rot =
-					if (BaritoneHandler.isActive) player.rotation
+					if (PathfindingBackend.active.isActive) player.rotation
 					else match
 				rot.dist(rotation.value ?: return@runSafe false) <= 0.001
 			} == true

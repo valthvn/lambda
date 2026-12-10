@@ -51,20 +51,20 @@ import com.lambda.util.Describable
 import com.lambda.util.NamedEnum
 import com.lambda.util.PlayerBuildLayerUtils.FlattenMode
 import com.lambda.util.PlayerBuildLayerUtils.inSchematic
-import com.lambda.util.PlayerBuildLayerUtils.isInBaritoneSelection
 import com.lambda.util.PlayerBuildLayerUtils.isInFlatten
+import com.lambda.util.PlayerBuildLayerUtils.isInSelection
 import com.lambda.util.extension.prevPos
 import com.lambda.util.extension.tickDelta
 import com.lambda.util.math.lerp
 import com.lambda.util.math.plus
 import fi.dy.masa.litematica.data.DataManager
 import fi.dy.masa.litematica.world.SchematicWorldHandler
-import net.minecraft.util.math.BlockPos
-import net.minecraft.util.math.Vec3d
 import java.awt.Color
 import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.sqrt
+import net.minecraft.util.math.BlockPos
+import net.minecraft.util.math.Vec3d
 
 @Suppress("unused")
 object Printer : Module(
@@ -154,7 +154,7 @@ object Printer : Module(
 			BlockPos.iterateOutwards(player.blockPos, range, range, range)
 				.map { it.blockPos }
 				.asSequence()
-				.filter { pos -> !baritoneSelection || isInBaritoneSelection(pos) != inverseSelection }
+				.filter { pos -> !baritoneSelection || isInSelection(pos) != inverseSelection }
 				.filter { DataManager.getRenderLayerRange().isPositionWithinRange(it) && inSchematic(it) }
 				.associateWith { TargetState.State(schematicWorld.getBlockState(it)) }
 				.filter { air || !it.value.blockState.isAir }

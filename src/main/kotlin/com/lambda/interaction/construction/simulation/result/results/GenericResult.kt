@@ -17,7 +17,6 @@
 
 package com.lambda.interaction.construction.simulation.result.results
 
-import baritone.api.pathing.goals.GoalNear
 import com.lambda.context.Automated
 import com.lambda.graphics.mc.RenderBuilder
 import com.lambda.graphics.mc.builder.box
@@ -30,14 +29,14 @@ import com.lambda.interaction.construction.simulation.result.Resolvable
 import com.lambda.interaction.container.containers.HotbarContainer
 import com.lambda.interaction.container.selection.StackSelection
 import com.lambda.interaction.container.selection.select
-import com.lambda.interaction.handler.handlers.BaritoneHandler
+import com.lambda.pathfinding.PathfindingBackend
 import com.lambda.task.tasks.transfer
+import java.awt.Color
 import net.minecraft.item.ItemStack
 import net.minecraft.util.math.BlockPos
 import net.minecraft.util.math.Box
 import net.minecraft.util.math.Direction
 import net.minecraft.util.math.Vec3d
-import java.awt.Color
 
 sealed class GenericResult : BuildResult() {
     /**
@@ -133,7 +132,7 @@ sealed class GenericResult : BuildResult() {
             misses.minOfOrNull { pov.distanceTo(it.first) } ?: 0.0
         }
 
-        override val goal = if (BaritoneHandler.baritoneAvailable) GoalNear(pos, 3) else null
+        override val goal = if (PathfindingBackend.active.isAvailable) PathfindingBackend.active.goalNear(pos, 3) else null
 
         override fun RenderBuilder.render() {
             val center = pos.toCenterPos()

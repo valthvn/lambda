@@ -27,10 +27,10 @@ import com.lambda.event.events.PlayerEvent
 import com.lambda.event.events.TickEvent
 import com.lambda.event.listener.SafeListener.Companion.listen
 import com.lambda.interaction.construction.simulation.context.BuildContext
-import com.lambda.interaction.handler.handlers.BaritoneHandler
 import com.lambda.interaction.manager.managers.breaking.breakRequest
 import com.lambda.module.Module
 import com.lambda.module.ModuleTag
+import com.lambda.pathfinding.PathfindingBackend
 import com.lambda.threading.withSafeAutomated
 import java.util.concurrent.ConcurrentLinkedQueue
 
@@ -79,7 +79,7 @@ object FastBreak : Module(
 
 		listen<PlayerEvent.Attack.Block> { event ->
 			event.cancel()
-			if (BaritoneHandler.isBreaking) interaction.updateBlockBreakingProgress(event.pos, event.side)
+			if (PathfindingBackend.active.isBreaking) interaction.updateBlockBreakingProgress(event.pos, event.side)
 		}
 		listen<PlayerEvent.Breaking.Update> { event ->
 			event.cancel()

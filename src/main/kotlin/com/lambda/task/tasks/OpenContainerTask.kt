@@ -17,15 +17,14 @@
 
 package com.lambda.task.tasks
 
-import baritone.api.pathing.goals.GoalNear
 import com.lambda.context.Automated
 import com.lambda.event.events.InventoryEvent
 import com.lambda.event.events.TickEvent
 import com.lambda.event.listener.SafeListener.Companion.listen
 import com.lambda.interaction.container.PlacedContainer
-import com.lambda.interaction.handler.handlers.BaritoneHandler
 import com.lambda.interaction.handler.handlers.ContainerHandler.accessedPlacedContainer
 import com.lambda.interaction.manager.managers.rotating.rotationRequest
+import com.lambda.pathfinding.PathfindingBackend
 import com.lambda.task.Task
 import com.lambda.task.TaskMarker
 import com.lambda.threading.withSafeAutomated
@@ -85,7 +84,7 @@ class OpenContainerTask<R : Any> @TaskMarker @PublishedApi internal constructor(
     }
 
     init {
-        onCompletion { BaritoneHandler.cancel(this@OpenContainerTask) }
+        onCompletion { PathfindingBackend.active.cancel(this@OpenContainerTask) }
 
         listen<InventoryEvent.Open> {
             if (containerState != State.Opening) return@listen
@@ -125,7 +124,7 @@ class OpenContainerTask<R : Any> @TaskMarker @PublishedApi internal constructor(
             val checkedHit = withSafeAutomated { lookAtBlock(blockPos, sides) }
                 ?: run {
                     containerState = State.Pathing
-                    if (!BaritoneHandler.isActive) BaritoneHandler.setGoalAndPath(GoalNear(blockPos, 3), this@OpenContainerTask)
+                    if (!PathfindingBackend.active.isActive) PathfindingBackend.active.setGoalAndPath(PathfindingBackend.active.goalNear(blockPos, 3), this@OpenContainerTask)
                     return@listen
                 }
             if (interactConfig.rotate && !rotationRequest { rotation(checkedHit.rotation) }.submit().done) return@listen

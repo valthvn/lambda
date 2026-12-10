@@ -17,11 +17,11 @@
 
 package com.lambda.interaction.construction.simulation.result
 
-import baritone.api.pathing.goals.Goal
+import com.lambda.pathfinding.PathfindingGoal
 
 /**
  * Represents a [BuildResult] with a pathing goal.
  */
 interface Navigable {
-    val goal: Goal?
+    val goal: PathfindingGoal?
 }

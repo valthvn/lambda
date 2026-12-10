@@ -17,13 +17,11 @@
 
 package com.lambda.task.tasks
 
-import baritone.api.pathing.goals.Goal
-import baritone.api.pathing.goals.GoalBlock
-import baritone.api.pathing.goals.GoalNear
 import com.lambda.context.SafeContext
 import com.lambda.event.events.TickEvent
 import com.lambda.event.listener.SafeListener.Companion.listen
-import com.lambda.interaction.handler.handlers.BaritoneHandler
+import com.lambda.pathfinding.PathfindingBackend
+import com.lambda.pathfinding.PathfindingGoal
 import com.lambda.task.Task
 import com.lambda.task.TaskMarker
 import net.minecraft.util.math.BlockPos
@@ -37,10 +35,10 @@ class TravelTask @TaskMarker internal constructor(
 ) : Task<BlockPos>() {
 	override val name = "Travelling to $toPos"
 
-	private val goal: Goal
+	private val goal: PathfindingGoal
 		get() =
-			if (range > 0) GoalNear(toPos, range)
-			else GoalBlock(toPos)
+			if (range > 0) PathfindingBackend.active.goalNear(toPos, range)
+			else PathfindingBackend.active.goalBlock(toPos)
 
 	private var idleTicks = 0
 	private var stuckTicks = 0
@@ -48,22 +46,22 @@ class TravelTask @TaskMarker internal constructor(
 
 	override fun SafeContext.onStart() {
 		if (checkFinish()) return
-		BaritoneHandler.setGoalAndPath(goal, this@TravelTask)
+		PathfindingBackend.active.setGoalAndPath(goal, this@TravelTask)
 	}
 
 	init {
-		onCompletion { BaritoneHandler.cancel(this@TravelTask) }
+		onCompletion { PathfindingBackend.active.cancel(this@TravelTask) }
 
 		listen<TickEvent.Pre> {
 			if (checkFinish()) return@listen
 
 			idleTicks =
-				if (BaritoneHandler.isActive) 0
+				if (PathfindingBackend.active.isActive) 0
 				else idleTicks + 1
 
 			if (idleTicks >= RE_PATH_TICKS) {
 				idleTicks = 0
-				BaritoneHandler.setGoalAndPath(goal, this@TravelTask)
+				PathfindingBackend.active.setGoalAndPath(goal, this@TravelTask)
 			}
 
 			stuckTicks =

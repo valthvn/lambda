@@ -17,7 +17,7 @@
 
 package com.lambda.interaction.construction.simulation
 
-import baritone.api.pathing.goals.Goal
+import com.lambda.pathfinding.PathfindingGoal
 import com.lambda.util.world.fastVectorOf
 import com.lambda.util.world.toFastVec
 import net.minecraft.util.math.BlockPos
@@ -25,7 +25,7 @@ import net.minecraft.util.math.BlockPos
 class BuildGoal(
     val sim: Simulation,
     blocked: BlockPos
-) : Goal {
+) : PathfindingGoal {
     private val blockedVec = blocked.toFastVec()
 
     override fun isInGoal(x: Int, y: Int, z: Int): Boolean {

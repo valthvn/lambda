@@ -17,7 +17,6 @@
 
 package com.lambda.module.modules.world
 
-import baritone.api.pathing.goals.GoalBlock
 import com.lambda.Lambda.mc
 import com.lambda.config.Tab
 import com.lambda.config.automation.setDefaultAutomationConfig
@@ -50,7 +49,6 @@ import com.lambda.interaction.container.containers.external.EnderChestContainer
 import com.lambda.interaction.container.selection.ContainerSelection
 import com.lambda.interaction.container.selection.StackSelection
 import com.lambda.interaction.container.selection.select
-import com.lambda.interaction.handler.handlers.BaritoneHandler
 import com.lambda.interaction.handler.handlers.ContainerHandler.findSlot
 import com.lambda.interaction.handler.handlers.ContainerHandler.findSlots
 import com.lambda.interaction.handler.handlers.ContainerHandler.findStacks
@@ -63,6 +61,7 @@ import com.lambda.interaction.manager.managers.rotating.RotationManager
 import com.lambda.interaction.manager.managers.rotating.rotationRequest
 import com.lambda.module.Module
 import com.lambda.module.ModuleTag
+import com.lambda.pathfinding.PathfindingBackend
 import com.lambda.task.Task
 import com.lambda.task.start
 import com.lambda.task.tasks.build
@@ -86,6 +85,8 @@ import com.lambda.util.text.buildText
 import com.lambda.util.text.color
 import com.lambda.util.text.literal
 import com.lambda.util.world.raycast.RayCastUtils.blockResult
+import java.awt.Color
+import kotlin.math.min
 import net.minecraft.block.Blocks
 import net.minecraft.block.ButtonBlock
 import net.minecraft.block.entity.LootableContainerBlockEntity
@@ -102,8 +103,6 @@ import net.minecraft.util.Hand
 import net.minecraft.util.math.BlockPos
 import net.minecraft.util.math.Box
 import org.lwjgl.glfw.GLFW
-import java.awt.Color
-import kotlin.math.min
 
 //ToDo: Transform to use the updated container api alongside properly implementing StashContainer and using tasks for chaining instead of a state machine.
 @Suppress("unused")
@@ -607,10 +606,10 @@ object StashMover : Module(
 		private fun SafeContext.handleDroppingItems() {
 			val throwPos = itemThrowPos ?: run { failWithLog("No item throw pos set!", ::failure); return }
 			if (player.blockPos != throwPos) {
-				BaritoneHandler.setGoalAndPath(GoalBlock(throwPos))
+				PathfindingBackend.active.setGoalAndPath(PathfindingBackend.active.goalBlock(throwPos))
 				return
 			}
-			if (BaritoneHandler.isActive) return
+			if (PathfindingBackend.active.isActive) return
 			val rotation = itemThrowRotation ?: run { failWithLog("No item throw rotation set!", ::failure); return }
 			val rotationRequest = rotationRequest {
 				rotation(rotation)
@@ -677,10 +676,10 @@ object StashMover : Module(
 		private fun SafeContext.handleDispensingPearl() {
 			val dispensePos = pearlDispensePos ?: run { failWithLog("No pearl button set!", ::failure); return }
 			if (player.blockPos != dispensePos) {
-				BaritoneHandler.setGoalAndPath(GoalBlock(dispensePos))
+				PathfindingBackend.active.setGoalAndPath(PathfindingBackend.active.goalBlock(dispensePos))
 				return
 			}
-			if (BaritoneHandler.isActive) return
+			if (PathfindingBackend.active.isActive) return
 			if (HotbarContainer.stacks.none { it.isEmpty }) {
 				val firstSlot = findSlot(containerSelection = HotbarContainer.select(), sorted = false)
 					?: run {
@@ -708,10 +707,10 @@ object StashMover : Module(
 		private fun SafeContext.handleThrowingPearl() {
 			val throwPos = pearlThrowPos ?: run { failWithLog("No pearl throw pos set!", ::failure); return }
 			if (player.blockPos != throwPos) {
-				BaritoneHandler.setGoalAndPath(GoalBlock(throwPos))
+				PathfindingBackend.active.setGoalAndPath(PathfindingBackend.active.goalBlock(throwPos))
 				return
 			}
-			if (BaritoneHandler.isActive) return
+			if (PathfindingBackend.active.isActive) return
 			if (player.velocity.y < -0.08 || player.velocity.x !in -0.001..0.001 || player.velocity.z !in -0.001..0.001) return
 
 			if (pearlThrown) {

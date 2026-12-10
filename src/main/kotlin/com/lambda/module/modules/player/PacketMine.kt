@@ -44,10 +44,10 @@ import com.lambda.interaction.construction.simulation.context.BuildContext
 import com.lambda.interaction.construction.simulation.result.results.BreakResult
 import com.lambda.interaction.construction.simulation.sim
 import com.lambda.interaction.construction.verify.TargetState
-import com.lambda.interaction.handler.handlers.BaritoneHandler
 import com.lambda.interaction.manager.managers.breaking.breakRequest
 import com.lambda.module.Module
 import com.lambda.module.ModuleTag
+import com.lambda.pathfinding.PathfindingBackend
 import com.lambda.threading.runSafe
 import com.lambda.threading.withSafeAutomated
 import com.lambda.util.BlockUtils.blockState
@@ -56,10 +56,10 @@ import com.lambda.util.NamedEnum
 import com.lambda.util.math.distSq
 import com.lambda.util.math.lerp
 import com.lambda.util.math.setAlpha
-import net.minecraft.util.math.BlockPos
-import net.minecraft.util.math.Box
 import java.awt.Color
 import java.util.concurrent.ConcurrentLinkedQueue
+import net.minecraft.util.math.BlockPos
+import net.minecraft.util.math.Box
 
 object PacketMine : Module(
 	name = "PacketMine",
@@ -144,7 +144,7 @@ object PacketMine : Module(
 
 		listen<PlayerEvent.Attack.Block> { event ->
 			event.cancel()
-			if (BaritoneHandler.isBreaking) interaction.updateBlockBreakingProgress(event.pos, event.side)
+			if (PathfindingBackend.active.isBreaking) interaction.updateBlockBreakingProgress(event.pos, event.side)
 		}
 		listen<PlayerEvent.Breaking.Update> { event ->
 			event.cancel()
