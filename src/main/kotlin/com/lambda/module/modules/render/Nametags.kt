@@ -69,7 +69,9 @@ import com.lambda.gui.core.observe
 import com.lambda.gui.core.observeSafe
 import com.lambda.gui.render.ComposeLayer
 import com.lambda.gui.theme.Type
+import com.lambda.interaction.handler.handlers.FriendHandler.isEnemy
 import com.lambda.interaction.handler.handlers.FriendHandler.isFriend
+import com.lambda.interaction.handler.handlers.PlayerStatusColors
 import com.lambda.module.Module
 import com.lambda.module.ModuleTag
 import com.lambda.module.modules.hud.PlayerModel
@@ -142,15 +144,24 @@ object Nametags : Module(
 		.withEdits { hide(::blockEntities, ::enableBlockEntities) }
 
 	private const val FRIEND_GROUP = "Friends"
+	private const val ENEMY_GROUP = "Enemies"
 	private const val OTHER_GROUP = "Others"
 
 	@Tab(TEXT_TAB) @Group(FRIEND_GROUP) private val friendTextConfig by configBlock(ScreenTextSettings(this))
 		.withEdits {
 			hide(::sizeSetting, ::outlineEnabled, ::outlineColor, ::outlineWidth, ::glowEnabled, ::glowColor, ::glowRadius)
-			::textColor.editSetting { defaultValue(Color(0, 255, 255, 255)) }
+			::textColor.editSetting { defaultValue(PlayerStatusColors.FRIEND) }
+		}
+	@Tab(TEXT_TAB) @Group(ENEMY_GROUP) private val enemyTextConfig by configBlock(ScreenTextSettings(this))
+		.withEdits {
+			hide(::sizeSetting, ::outlineEnabled, ::outlineColor, ::outlineWidth, ::glowEnabled, ::glowColor, ::glowRadius)
+			::textColor.editSetting { defaultValue(PlayerStatusColors.ENEMY) }
 		}
 	@Tab(TEXT_TAB) @Group(OTHER_GROUP) private val otherTextConfig by configBlock(ScreenTextSettings(this))
-		.withEdits { hide(::sizeSetting, ::outlineEnabled, ::outlineColor, ::outlineWidth, ::glowEnabled, ::glowColor, ::glowRadius) }
+		.withEdits {
+			hide(::sizeSetting, ::outlineEnabled, ::outlineColor, ::outlineWidth, ::glowEnabled, ::glowColor, ::glowRadius)
+			::textColor.editSetting { defaultValue(PlayerStatusColors.NORMAL) }
+		}
 
 	@Tab(BACKGROUND_TAB) private val background by boolSetting("Background", true)
 	@Tab(BACKGROUND_TAB) private val backgroundColor by colorSetting("Background Color", Color(0, 0, 0, 60)) { background }
@@ -220,7 +231,8 @@ object Nametags : Module(
 		val name by observe { entity.displayName?.string.orEmpty() }
 		val textLook by observe {
 			val config =
-				if (entity is PlayerEntity && entity.isFriend) friendTextConfig
+				if (entity is PlayerEntity && entity.isEnemy) enemyTextConfig
+				else if (entity is PlayerEntity && entity.isFriend) friendTextConfig
 				else otherTextConfig
 			config.getSDFStyle()
 		}

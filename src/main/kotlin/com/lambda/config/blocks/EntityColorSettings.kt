@@ -24,7 +24,9 @@ import com.lambda.config.settings.complex.colorSetting
 import com.lambda.context.SafeContext
 import com.lambda.interaction.handler.handlers.AngerHandler
 import com.lambda.interaction.handler.handlers.AngerHandler.isNeutral
+import com.lambda.interaction.handler.handlers.FriendHandler.isEnemy
 import com.lambda.interaction.handler.handlers.FriendHandler.isFriend
+import com.lambda.interaction.handler.handlers.PlayerStatusColors
 import com.lambda.util.EntityUtils.EntityGroup
 import com.lambda.util.EntityUtils.entityGroup
 import com.lambda.util.extension.blockColor
@@ -39,12 +41,14 @@ import java.awt.Color
 
 class EntityColorSettings(override val c: Config) : ConfigBlock, EntityColorsConfig {
 	override val useNaturalColors by c.boolSetting("Use Natural Colors", false, "Uses an average color from the entities texture")
-	override val playerColor by c.colorSetting("Player Color", Color(255, 50, 50)) { !useNaturalColors }
-	override val playerDistanceGradient by c.boolSetting("Player Distance Gradient", true)
+	override val playerColor by c.colorSetting("Player Color", PlayerStatusColors.NORMAL) { !useNaturalColors }
+	override val playerDistanceGradient by c.boolSetting("Player Distance Gradient", false)
 	override val playerDistanceColorFar by c.colorSetting("Player Far Color", Color.GREEN) { playerDistanceGradient }
 	override val playerDistanceColorClose by c.colorSetting("Player Close Color", Color.RED) { playerDistanceGradient }
 	override val separateFriendColor by c.boolSetting("Separate Friend Color", true) { useNaturalColors }
-	override val friendColor by c.colorSetting("Friend Color", Color(0, 255, 255)) { !useNaturalColors || separateFriendColor }
+	override val friendColor by c.colorSetting("Friend Color", PlayerStatusColors.FRIEND) { !useNaturalColors || separateFriendColor }
+	override val separateEnemyColor by c.boolSetting("Separate Enemy Color", true) { useNaturalColors }
+	override val enemyColor by c.colorSetting("Enemy Color", PlayerStatusColors.ENEMY) { !useNaturalColors || separateEnemyColor }
 	override val mobColor by c.colorSetting("Mob Color", Color(255, 70, 50)) { !useNaturalColors }
 	override val passiveColor by c.colorSetting("Passive Color", Color(0, 255, 0)) { !useNaturalColors }
 	override val separateAngerColors by c.boolSetting("Separate Anger Colors", true, "Colors neutral mobs like endermen, zombified piglins and iron golems by whether they are after you")
@@ -65,6 +69,7 @@ class EntityColorSettings(override val c: Config) : ConfigBlock, EntityColorsCon
 		else when (group) {
 			EntityGroup.Player ->
 				when {
+					entity is PlayerEntity && entity.isEnemy && separateEnemyColor -> enemyColor
 					entity is PlayerEntity && entity.isFriend && separateFriendColor -> friendColor
 					else ->
 						if (playerDistanceGradient)
@@ -92,5 +97,6 @@ class EntityColorSettings(override val c: Config) : ConfigBlock, EntityColorsCon
 
 	private fun hasSpecialCase(entity: Entity, group: EntityGroup) =
 		(separateAngerColors && entity.isNeutral) || group == EntityGroup.Player &&
-				((entity is OtherClientPlayerEntity && entity.isFriend && separateFriendColor) || playerDistanceGradient)
+				((entity is OtherClientPlayerEntity && entity.isEnemy && separateEnemyColor) ||
+					(entity is OtherClientPlayerEntity && entity.isFriend && separateFriendColor) || playerDistanceGradient)
 }

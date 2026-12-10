@@ -29,6 +29,7 @@ object FriendCategory : ConfigCategory() {
 
 	override fun internalTryLoad() {
 		super.internalTryLoad()
+		FriendHandler.pruneConflicts()
 		runIO {
 			FriendHandler.loadNameCache()
 			FriendHandler.resolveMissing()

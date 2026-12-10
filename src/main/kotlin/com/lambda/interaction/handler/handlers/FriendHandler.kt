@@ -48,6 +48,7 @@ object FriendHandler : Config(
 	FriendCategory
 ), Loadable {
     val friends by collectionSetting("friends", emptySet<UUID>(), serialize = true)
+    val enemies by collectionSetting("enemies", emptySet<UUID>(), serialize = true)
 
     private val nameCacheFile by lazy { FolderRegistry.cache.resolve("friend-names.json").toFile() }
     private val cachedProfiles = ConcurrentHashMap<UUID, GameProfile>()
@@ -57,16 +58,33 @@ object FriendHandler : Config(
         return befriend(profile.id)
     }
 
-    fun befriend(uuid: UUID) = if (!isFriend(uuid)) friends.add(uuid) else false
+    fun befriend(uuid: UUID) = IdentitySets.addFriend(friends, enemies, uuid)
 
     fun unfriend(profile: GameProfile): Boolean {
-        cachedProfiles.remove(profile.id)
         return unfriend(profile.id)
     }
 
     fun unfriend(uuid: UUID): Boolean {
-        cachedProfiles.remove(uuid)
-        return friends.remove(uuid)
+        val removed = friends.remove(uuid)
+        if (uuid !in enemies) cachedProfiles.remove(uuid)
+        return removed
+    }
+
+    fun addEnemy(profile: GameProfile): Boolean {
+        cachedProfiles[profile.id] = profile
+        return addEnemy(profile.id)
+    }
+
+    fun addEnemy(uuid: UUID) = IdentitySets.addEnemy(friends, enemies, uuid)
+
+    fun removeEnemy(profile: GameProfile): Boolean {
+        return removeEnemy(profile.id)
+    }
+
+    fun removeEnemy(uuid: UUID): Boolean {
+        val removed = enemies.remove(uuid)
+        if (uuid !in friends) cachedProfiles.remove(uuid)
+        return removed
     }
 
     fun gameProfile(name: String): GameProfile? {
@@ -102,15 +120,43 @@ object FriendHandler : Config(
         return isFriend(online.id)
     }
 
-    fun isFriend(uuid: UUID) = friends.contains(uuid)
+    fun isFriend(uuid: UUID) = status(uuid) == PlayerStatus.Friend
+
+    fun isEnemy(profile: GameProfile) = isEnemy(profile.id)
+
+    fun isEnemy(name: String): Boolean {
+        val online = onlineProfile(name) ?: return false
+        return isEnemy(online.id)
+    }
+
+    fun isEnemy(uuid: UUID) = enemies.contains(uuid)
+
+    fun status(profile: GameProfile) = status(profile.id)
+
+    fun status(name: String): PlayerStatus {
+        val online = onlineProfile(name) ?: return PlayerStatus.Normal
+        return status(online.id)
+    }
+
+    fun status(uuid: UUID) = IdentitySets.resolve(friends.contains(uuid), enemies.contains(uuid))
 
     fun clear() {
         cachedProfiles.clear()
         friends.clear()
+        enemies.clear()
     }
 
-    fun friendDisplayName(uuid: UUID): String =
-        gameProfile(uuid)?.name ?: uuid.toString().also { LOG.info("no cached name for friend $uuid") }
+    fun pruneConflicts() {
+        val pruned = IdentitySets.pruneConflicts(friends, enemies)
+        if (pruned > 0) LOG.info("pruned $pruned friend entr${if (pruned == 1) "y" else "ies"} also marked as enemy")
+    }
+
+    fun displayName(uuid: UUID): String =
+        gameProfile(uuid)?.name ?: uuid.toString().also { LOG.info("no cached name for player $uuid") }
+
+    fun friendDisplayName(uuid: UUID): String = displayName(uuid)
+
+    fun enemyDisplayName(uuid: UUID): String = displayName(uuid)
 
     fun loadNameCache() {
         if (!nameCacheFile.exists()) return
@@ -123,7 +169,8 @@ object FriendHandler : Config(
     }
 
     fun saveNameCache() {
-        val names = friends.mapNotNull { uuid -> cachedProfiles[uuid]?.name?.let { uuid to it } }.toMap()
+        val identities = (friends + enemies).distinct()
+        val names = identities.mapNotNull { uuid -> cachedProfiles[uuid]?.name?.let { uuid to it } }.toMap()
         val json = runCatching { Lambda.mapper.writeValueAsString(FriendNames(names)) }.getOrNull() ?: return
         runCatching {
             nameCacheFile.parentFile.mkdirs()
@@ -132,22 +179,30 @@ object FriendHandler : Config(
     }
 
     suspend fun resolveMissing() {
-        val missing = friends.toList()
+        val missing = (friends + enemies).distinct()
             .filter { gameProfile(it) == null }
         if (missing.isEmpty()) return
         val resolved = getProfilesByIds(missing)
         resolved.forEach { cachedProfiles[it.id] = it }
         saveNameCache()
-        LOG.info("resolved ${resolved.size} of ${missing.size} missing friend name(s)")
+        LOG.info("resolved ${resolved.size} of ${missing.size} missing player name(s)")
     }
 
     val PlayerEntity.isFriend: Boolean
         get() = isFriend(gameProfile)
 
+    val PlayerEntity.isEnemy: Boolean
+        get() = isEnemy(gameProfile)
+
+    val PlayerEntity.status: PlayerStatus
+        get() = status(gameProfile)
+
     fun PlayerEntity.befriend() = befriend(gameProfile)
     fun PlayerEntity.unfriend() = unfriend(gameProfile)
+    fun PlayerEntity.addEnemy() = addEnemy(gameProfile)
+    fun PlayerEntity.removeEnemy() = removeEnemy(gameProfile)
 
-    override fun load() = "Loaded ${friends.size} friends"
+    override fun load() = "Loaded ${friends.size} friends, ${enemies.size} enemies"
 
     fun befriendedText(name: String): Text = befriendedText(Text.of(name))
     fun befriendedText(name: Text) = buildText {
