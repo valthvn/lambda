@@ -50,11 +50,20 @@ import net.minecraft.util.math.BlockPos
  * server-held slot. Deep Swap staging (settle-gated clicks, bounded
  * sessions, restoring the displaced stack afterwards) lives in
  * [PlayerDeepSwap]; this service only ranks and finds candidates.
+ *
+ * The weapon side ranks the same 36 slots by a caller-supplied damage
+ * score ([WeaponSearch]): KillAura's damage modes supply the score, a
+ * main-inventory winner is Deep Swap staged through the same staging
+ * service, and the shared Hidden Swap arbitration then holds the staged
+ * or hotbar weapon as the server-held slot.
  */
 object PlayerToolSearch {
 
 	/** A candidate stack together with its ranking descriptor. */
 	data class ToolChoice(val stack: ItemStack, val candidate: ToolCandidate)
+
+	/** A weapon stack together with its damage-score ranking descriptor. */
+	data class WeaponChoice(val stack: ItemStack, val candidate: WeaponCandidate)
 
 	enum class StageResult {
 		/** The transfer click was issued this call; the caller should defer its action this tick. */
@@ -231,4 +240,80 @@ object PlayerToolSearch {
 
 		return StageResult.STAGED
 	}
+
+	/**
+	 * Builds the weapon ranking descriptor for one stack at [slotIndex]
+	 * from the caller's damage-mode [score] for that stack.
+	 */
+	context(automatedSafeContext: AutomatedSafeContext)
+	fun weaponCandidateFor(slotIndex: Int, score: Double): WeaponCandidate =
+		WeaponCandidate(
+			slotIndex = slotIndex,
+			score = score,
+			inHotbar = slotIndex in 0..8,
+			serverHeld = slotIndex == HotbarManager.serverSlot
+		)
+
+	/**
+	 * Every non-empty stack among the player's 36 main-inventory slots as
+	 * a weapon choice, scored by [score] (the caller's damage mode). The
+	 * offhand, ender chest contents, and shulker-box contents are never
+	 * included, exactly as for mining tools.
+	 */
+	context(automatedSafeContext: AutomatedSafeContext)
+	fun weaponChoices(score: (ItemStack) -> Double): List<WeaponChoice> {
+		val stacks = automatedSafeContext.player.inventory.mainStacks
+
+		return (0 until stacks.size.coerceAtMost(36)).mapNotNull { slotIndex ->
+			val stack = stacks[slotIndex]
+			if (!stack.isEmpty) {
+				WeaponChoice(stack, weaponCandidateFor(slotIndex, score(stack)))
+			} else null
+		}
+	}
+
+	/** The best weapon among [choices] under the shared weapon ranking. */
+	fun bestWeapon(choices: List<WeaponChoice>): WeaponChoice? {
+		val best = WeaponSearch.findBest(choices.map { it.candidate }) ?: return null
+		return choices.first { it.candidate.slotIndex == best.slotIndex }
+	}
+
+	/**
+	 * The best weapon already in the hotbar among [choices] — the baseline
+	 * a main-inventory weapon must beat before Deep Swap staging spends a
+	 * click on it — or null when the hotbar holds no weapon stack.
+	 */
+	fun hotbarWeaponBaseline(choices: List<WeaponChoice>): WeaponChoice? =
+		bestWeapon(choices.filter { it.candidate.inHotbar })
+
+	/**
+	 * The current hotbar contents as staging-target states for a weapon
+	 * Deep Swap: each non-empty hotbar stack contributes its weapon
+	 * candidate mapped onto the Deep Swap ranking key, so the staging
+	 * slot choice displaces the weakest weapon stack when no empty slot
+	 * is available.
+	 */
+	context(automatedSafeContext: AutomatedSafeContext)
+	fun hotbarWeaponSlotStates(choices: List<WeaponChoice>): List<HotbarSlotState> {
+		val stacks = automatedSafeContext.player.inventory.mainStacks
+		val bySlot = choices.associateBy { it.candidate.slotIndex }
+
+		return (0..8).map { slotIndex ->
+			val stack = stacks.getOrNull(slotIndex) ?: ItemStack.EMPTY
+			HotbarSlotState(
+				slotIndex = slotIndex,
+				isEmpty = stack.isEmpty,
+				candidate = bySlot[slotIndex]?.candidate?.toDeepSwapCandidate()
+			)
+		}
+	}
+
+	/**
+	 * The Deep Swap staging descriptor for a main-inventory [choice]:
+	 * the shared staging service ranks sessions by their mining
+	 * candidate, so the weapon's damage score is mapped onto that key
+	 * (see [toDeepSwapCandidate]).
+	 */
+	fun deepSwapChoice(choice: WeaponChoice): ToolChoice =
+		ToolChoice(choice.stack, choice.candidate.toDeepSwapCandidate())
 }
