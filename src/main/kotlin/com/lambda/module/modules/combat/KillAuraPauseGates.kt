@@ -100,21 +100,4 @@ object KillAuraPauseGates {
     /** Whether the aura must not attack for [input]. */
     fun shouldPause(input: KillAuraPauseInput): Boolean = pauseReason(input) != null
 
-    /**
-     * Whether Deep Swap staging must be deferred this tick instead of
-     * queueing a container SWAP click: while a non-player container
-     * menu (chest, shulker, ...) is the current screen handler, a
-     * staging click could land in that menu's slot space, and while
-     * the cursor carries an item a click could corrupt the user's
-     * drag. Deferring is safe because KillAura then fights on with the
-     * hotbar-baseline weapon through Hidden Swap (held-slot packets,
-     * which work identically with a screen open), and staging resumes
-     * on the first tick neither condition holds. The player inventory
-     * screen itself is the player screen handler, so it does not
-     * defer by the first condition.
-     */
-    fun shouldDeferDeepSwapStaging(
-        nonPlayerContainerOpen: Boolean,
-        cursorHasItem: Boolean
-    ): Boolean = nonPlayerContainerOpen || cursorHasItem
 }

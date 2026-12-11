@@ -28,7 +28,6 @@ import com.lambda.event.events.TickEvent
 import com.lambda.event.events.WorldEvent
 import com.lambda.event.listener.SafeListener.Companion.listen
 import com.lambda.event.listener.UnsafeListener.Companion.listenUnsafe
-import com.lambda.graphics.mc.builder.box
 import com.lambda.graphics.mc.renderer.ImmediateRenderer.Companion.immediateRenderer
 import com.lambda.interaction.construction.blueprint.toStructure
 import com.lambda.interaction.construction.simulation.context.BreakContext
@@ -71,9 +70,9 @@ import com.lambda.interaction.manager.managers.breaking.BreakManager.rotationReq
 import com.lambda.interaction.manager.managers.breaking.BreakManager.updateBreakProgress
 import com.lambda.interaction.manager.managers.breaking.BreakManager.updatePreProcessing
 import com.lambda.interaction.manager.managers.breaking.SwapInfo.Companion.getSwapInfo
-import com.lambda.interaction.manager.managers.hotbar.HotbarManager
 import com.lambda.interaction.manager.managers.hotbar.HotbarRequest
 import com.lambda.interaction.manager.managers.hotbar.hotbarRequest
+import com.lambda.interaction.manager.managers.inventory.DeepSwapManager
 import com.lambda.interaction.manager.managers.rotating.RotationRequest
 import com.lambda.threading.runGameScheduled
 import com.lambda.threading.runSafe
@@ -334,18 +333,7 @@ object BreakManager : Manager<BreakRequest>(0), PositionBlocking {
 						if (isEmpty()) true
 						else {
 							forEach { breakInfo ->
-								if (breakInfo.request.hiddenSwapSpec != null) {
-									// Break simulation reads the server-held
-									// item: the act-as-held guard moves the
-									// client selection to the session slot for
-									// the progress packets and restores it
-									// immediately (nested-safe).
-									HotbarManager.withActAsHeld(player) {
-										updateBreakProgress(breakInfo)
-									}
-								} else {
-									updateBreakProgress(breakInfo)
-								}
+								updateBreakProgress(breakInfo)
 							}
 							false
 						}
@@ -440,29 +428,25 @@ object BreakManager : Manager<BreakRequest>(0), PositionBlocking {
 				infos.forEach { it.updatePreProcessing() }
 
 				val first = infos.firstOrNull() ?: return@let
-				val last = infos.lastOrNull { it.swapInfo.swap && it.shouldProgress } ?: return@let
+				val last = infos.lastOrNull { it.swapInfo.swap && it.shouldProgress } ?: run {
+					if (infos.any { it.context.hotbarIndex in 9..35 }) DeepSwapManager.keepAlive(BreakManager, 2)
+					return@let
+				}
+
+				val resolvedSlot = with(DeepSwapManager) {
+					resolveSlot(BreakManager, last.context.hotbarIndex, priority = 10, restoreDelay = 2)
+				}
+				if (resolvedSlot !in 0..8) return@let
 
 				val minKeepTicks = if (first.swapInfo.longSwap || last.swapInfo.longSwap) 1 else 0
 				val serverSwapTicks = max(first.breakConfig.serverSwapTicks, last.breakConfig.serverSwapTicks)
 
 				hotbarRequest =
 					with(last) {
-						val hiddenSwapSpec = request.hiddenSwapSpec
-						if (hiddenSwapSpec != null) {
-							// Shared Hidden Swap arbitration (PacketMine):
-							// the arbiter owns priority, minimum hold, and
-							// release-delay timing for this tool slot.
-							request.hotbarRequest(context.hotbarIndex, nowOrNothing = true) {
-								hiddenSwap(hiddenSwapSpec)
-								keepTicks(0)
-								swapPause(request.hotbarConfig.swapPause.coerceAtLeast(serverSwapTicks - 1))
-							}.submit(false)
-						} else {
-							request.hotbarRequest(context.hotbarIndex, nowOrNothing = true) {
-								keepTicks(request.hotbarConfig.keepTicks.coerceAtLeast(minKeepTicks))
-								swapPause(request.hotbarConfig.swapPause.coerceAtLeast(serverSwapTicks - 1))
-							}.submit(false)
-						}
+						request.hotbarRequest(resolvedSlot, nowOrNothing = true) {
+							keepTicks(request.hotbarConfig.keepTicks.coerceAtLeast(minKeepTicks))
+							swapPause(request.hotbarConfig.swapPause.coerceAtLeast(serverSwapTicks - 1))
+						}.submit(false)
 					}
 
 				return
@@ -487,7 +471,8 @@ object BreakManager : Manager<BreakRequest>(0), PositionBlocking {
 
 			breaks.forEach { ctx ->
 				if (breaksThisTick >= maxBreaksThisTick) return false
-				if (!currentStackSelection.matches(player.inventory.getStack(ctx.hotbarIndex))) return@forEach
+				val ctxStack = with(DeepSwapManager) { effectiveStack(BreakManager, ctx.hotbarIndex) }
+				if (!currentStackSelection.matches(ctxStack)) return@forEach
 
 				initNewBreak(ctx, request) ?: return false
 				breaks.remove(ctx)
@@ -656,7 +641,7 @@ object BreakManager : Manager<BreakRequest>(0), PositionBlocking {
 		if (updatedPreProcessingThisTick) return@withSafeAutomated
 		updatedPreProcessingThisTick = true
 
-		swapStack = player.inventory.getStack(context.hotbarIndex)
+		swapStack = with(DeepSwapManager) { effectiveStack(BreakManager, context.hotbarIndex) }
 		rebreakPotential = getRebreakPotential()
 		swapInfo = getSwapInfo()
 	}
