@@ -126,6 +126,28 @@ object MigrationUtils {
 		return copiedTabs.size
 	}
 
+	/**
+	 * Copies the unified ESP module's General tab into the Storage ESP
+	 * module so an existing ESP rendering configuration survives the ESP
+	 * split. The General tab maps unambiguously (mode, depth test, shader
+	 * outline and box settings share their names and structure); the
+	 * entity selection and color tabs do not map onto storage blocks, so
+	 * Storage ESP keeps its own per-type defaults there. Module-level
+	 * settings are not copied, so Storage ESP starts disabled with no
+	 * keybind and can run beside the unified ESP module. The source ESP
+	 * node is left untouched and an existing Storage ESP node is never
+	 * overwritten. Returns how many tabs were copied.
+	 */
+	fun copyEspSettingsToStorageEsp(rootNode: ObjectNode): Int {
+		if (rootNode.has("Storage ESP")) return 0
+		val sourceSettings = rootNode.get("ESP")?.get("Settings") as? ObjectNode ?: return 0
+		val general = sourceSettings.get("General") as? ObjectNode ?: return 0
+
+		val settings = rootNode.putObject("Storage ESP").putObject("Settings")
+		settings.set("General", general.deepCopy())
+		return 1
+	}
+
 	fun moveContentsIntoSettings(configNode: ObjectNode) {
 		val settingsNode = configNode.objectNode()
 		configNode.propertyStream().forEach { (key, value) ->
