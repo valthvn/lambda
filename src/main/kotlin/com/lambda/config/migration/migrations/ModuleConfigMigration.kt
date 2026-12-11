@@ -26,7 +26,7 @@ import tools.jackson.databind.node.ObjectNode
 @Suppress("unused")
 object ModuleConfigMigration : StepConfigMigration() {
 	override val category = ModuleCategory
-	override val latestVersion = 9
+	override val latestVersion = 10
 
 	init {
 		step(1, 2) { root ->
@@ -91,6 +91,11 @@ object ModuleConfigMigration : StepConfigMigration() {
 		step(8, 9) { root ->
 			val copiedTabs = MigrationUtils.copyEspSettingsToEntityEsp(root)
 			LOG.info("Migrated Module config category schema v8 -> v9: ESP settings copied to Entity ESP in $copiedTabs tabs (unified ESP settings unchanged)")
+		}
+
+		step(9, 10) { root ->
+			val copiedTabs = MigrationUtils.copyEspSettingsToStorageEsp(root)
+			LOG.info("Migrated Module config category schema v9 -> v10: ESP General settings copied to Storage ESP in $copiedTabs tabs (unified ESP settings unchanged)")
 		}
 	}
 }

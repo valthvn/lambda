@@ -106,22 +106,15 @@ object Esp : Module(
 						{ listOf(it.interpolatedBox) }
 					)
 				}
-				val chunks = world.chunkManager.chunks.chunks
-				(0 until chunks.length()).forEach { chunk ->
-					chunks.get(chunk)?.blockEntities?.values?.forEach { blockEntity ->
-						if (!entitySettings.isSelected(blockEntity)) return@forEach
-						val color = entityColors.getColor(blockEntity)
-						drawEsp<BlockEntity>(
-							blockEntity,
-							color,
-							{ outline(it.pos, outlineStyle.toStyle(color)) },
-							{ entity ->
-								entity.cachedState.getOutlineShape(world, entity.pos).boundingBoxes.map { box ->
-									box.offset(entity.pos)
-								}
-							}
-						)
-					}
+				BlockEntityEspCore.forEachBlockEntity { blockEntity ->
+					if (!entitySettings.isSelected(blockEntity)) return@forEachBlockEntity
+					val color = entityColors.getColor(blockEntity)
+					drawEsp<BlockEntity>(
+						blockEntity,
+						color,
+						{ outline(it.pos, outlineStyle.toStyle(color)) },
+						{ BlockEntityEspCore.boxesOf(it) }
+					)
 				}
 			}
 		}
