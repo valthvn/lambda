@@ -74,6 +74,10 @@ object KillAura : Module(
     @Tab(GENERAL_TAB) private val rotationMode by enumSetting("Rotation Mode", RotationMode.Minimal)
     @Tab(GENERAL_TAB) private val swap by boolSetting("Swap", true, "Silently swap to the item with the highest damage; only the server-held slot changes, your selected slot and hand stay put")
     @Tab(GENERAL_TAB) private val disableWhileGliding by boolSetting("Disable While Gliding", false, "Disables when gliding with an elytra")
+    @Tab(GENERAL_TAB) private val pauseOnUsingItem by boolSetting("Pause On Using Item", true, "Pauses attacking while using an item, such as eating, drinking, shielding, or drawing a bow")
+    @Tab(GENERAL_TAB) private val pauseOnBreakingBlock by boolSetting("Pause On Breaking Block", true, "Pauses attacking while a block is being broken")
+    @Tab(GENERAL_TAB) private val pauseOnLag by boolSetting("Pause On Lag", true, "Pauses attacking while server latency exceeds the lag pause threshold")
+    @Tab(GENERAL_TAB) private val lagPauseThreshold by intSetting("Lag Pause Threshold", KillAuraPauseGates.DEFAULT_LAG_THRESHOLD_MS, 0..5000, 50, "Latency in milliseconds above which Pause On Lag pauses attacking", unit = " ms") { pauseOnLag }
     @Tab(GENERAL_TAB) private val damageMode by enumSetting("Damage Mode", DamageMode.Dps)
     @Tab(GENERAL_TAB) private val attackMode by enumSetting("Attack Mode", AttackMode.Cooldown)
     @Tab(GENERAL_TAB) private val cooldownShrink by intSetting("Cooldown Offset", 0, 0..5, 1) { attackMode == AttackMode.Cooldown }
@@ -135,6 +139,30 @@ object KillAura : Module(
         }
 
     /**
+     * The pause gate applying this tick, if any (see
+     * [KillAuraPauseGates]). Lag reads the player-list latency sample
+     * (0 when none is known yet, which never pauses). An open chest,
+     * shulker, or inventory screen is recorded in the input but is
+     * deliberately not a gate: attacks are issued as packets while
+     * the screen stays open and it is never force-closed. The cursor
+     * gate is the one deliberate deviation and always applies.
+     */
+    private fun SafeContext.currentPauseReason(): KillAuraPauseReason? =
+        KillAuraPauseGates.pauseReason(
+            KillAuraPauseInput(
+                cursorHasItem = !player.currentScreenHandler.cursorStack.isEmpty,
+                usingItem = player.isUsingItem,
+                breakingBlock = interaction.isBreakingBlock,
+                pingMs = connection.getPlayerListEntry(player.uuid)?.latency?.toLong() ?: 0L,
+                pauseOnUsingItem = pauseOnUsingItem,
+                pauseOnBreakingBlock = pauseOnBreakingBlock,
+                pauseOnLag = pauseOnLag,
+                lagThresholdMs = lagPauseThreshold,
+                screenOpen = mc.currentScreen != null
+            )
+        )
+
+    /**
      * Queues the restore click for every weapon this module staged, so
      * each displaced stack returns to its home hotbar slot. The click is
      * settle-gated and attributed to this module's Packet Budget by the
@@ -181,6 +209,18 @@ object KillAura : Module(
      * the baseline weapon until the staged weapon lands in the hotbar,
      * or defers this tick when the hotbar holds no baseline at all.
      * Returns the hotbar slot to hold this tick, or null to defer.
+     *
+     * While a non-player container menu (chest, shulker, ...) is open
+     * or the cursor carries an item, no staging (or stale-session
+     * restore) click is queued at all: a click could land in that
+     * menu's slot space or corrupt the user's drag. Fighting simply
+     * continues with the hotbar baseline (or the already server-held
+     * weapon) through Hidden Swap, whose held-slot packets work
+     * identically with the screen open, and staging resumes once the
+     * menu closes and the cursor is empty. The shared
+     * [PlayerDeepSwap] service additionally never executes a pending
+     * click while either condition holds, covering a stage queued
+     * just before the menu opened.
      */
     context(automatedSafeContext: AutomatedSafeContext)
     private fun stageBestWeapon(
@@ -188,6 +228,15 @@ object KillAura : Module(
         choices: List<PlayerToolSearch.WeaponChoice>
     ): Int? {
         val baseline = PlayerToolSearch.hotbarWeaponBaseline(choices)
+
+        val stagingPlayer = automatedSafeContext.player
+        if (KillAuraPauseGates.shouldDeferDeepSwapStaging(
+                nonPlayerContainerOpen = stagingPlayer.currentScreenHandler !== stagingPlayer.playerScreenHandler,
+                cursorHasItem = !stagingPlayer.currentScreenHandler.cursorStack.isEmpty
+            )
+        ) {
+            return baseline?.candidate?.slotIndex
+        }
 
         // A live session claims this tool is staged but it sits in the
         // main inventory again (moved by hand): restore the displaced
@@ -307,6 +356,15 @@ object KillAura : Module(
 
         listen<TickEvent.Pre> {
             if (disableWhileGliding && player.isGliding) return@listen
+
+            // Pause gates run before rotation, weapon swapping, and
+            // attacking, so a paused tick emits none of them. There is
+            // deliberately no screen-open check here: with a chest,
+            // shulker, or inventory screen open the aura keeps
+            // fighting, its attack packets leave while the screen
+            // stays open, and nothing force-closes it. The cursor
+            // gate (see currentPauseReason) is the one deviation.
+            if (currentPauseReason() != null) return@listen
 
             target?.let { entity ->
                 val rotated = rotationMode == RotationMode.None ||

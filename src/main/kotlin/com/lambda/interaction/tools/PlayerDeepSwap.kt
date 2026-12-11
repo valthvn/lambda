@@ -24,6 +24,7 @@ import com.lambda.util.player.MovementUtils.update
 import com.lambda.util.player.SlotUtils.inventorySlots
 import net.minecraft.client.gui.DrawContext
 import net.minecraft.client.input.Input
+import net.minecraft.item.ItemStack
 import net.minecraft.util.PlayerInput
 
 /**
@@ -32,7 +33,11 @@ import net.minecraft.util.PlayerInput
  * into a hotbar slot, gated by the one-tick Grim input settle (local
  * input zeroed for exactly one tick, evaluated against the last input
  * sent to the server, with edge and owed-jump vetoes) and budgeted one
- * click per action window. Sessions are bounded (see
+ * click per action window. No click is armed or emitted while a
+ * non-player container menu is open or the cursor carries an item:
+ * pending actions defer until both clear, and a stage whose home
+ * stack changed while deferred is dropped rather than staged.
+ * Sessions are bounded (see
  * [DeepSwapSessionRegistry]); restoring a session swaps the tool back
  * to its home slot and returns the displaced stack to the hotbar slot
  * it was parked from. While a session is live the hotbar HUD masks the
@@ -168,7 +173,24 @@ object PlayerDeepSwap {
 	context(safeContext: SafeContext)
 	fun pumpSettle() {
 		if (pending.isEmpty()) return
+		if (stagingBlocked()) return
 		gate.requestSettle(vetoes())
+	}
+
+	/**
+	 * Whether a staging click must not be armed or emitted right now:
+	 * a non-player container menu (chest, shulker, ...) is the current
+	 * screen handler, so a click could land in that menu's slot space,
+	 * or the cursor carries an item, so a click could corrupt an
+	 * in-progress drag. Pending actions stay queued and resume once
+	 * neither condition holds; KillAura additionally pauses attacking
+	 * itself while the cursor carries an item (ticket 06).
+	 */
+	context(safeContext: SafeContext)
+	private fun stagingBlocked(): Boolean {
+		val player = safeContext.player
+		return player.currentScreenHandler !== player.playerScreenHandler ||
+			!player.currentScreenHandler.cursorStack.isEmpty
 	}
 
 	/**
@@ -182,6 +204,10 @@ object PlayerDeepSwap {
 	context(safeContext: SafeContext)
 	fun onInputUpdate(input: Input) {
 		if (!gate.settleArmed) return
+		if (stagingBlocked()) {
+			gate.cancelArmed()
+			return
+		}
 		if (vetoes().vetoed) {
 			gate.cancelArmed()
 			return
@@ -200,7 +226,7 @@ object PlayerDeepSwap {
 	context(automatedSafeContext: AutomatedSafeContext)
 	fun executePendingClick() {
 		if (pending.isEmpty()) return
-		if (automatedSafeContext.player.currentScreenHandler !== automatedSafeContext.player.playerScreenHandler) return
+		if (stagingBlocked()) return
 		if (!gate.isClickAllowed(snapshotOf(automatedSafeContext.player.lastPlayerInput), vetoes())) return
 
 		budget.beginWindow()
@@ -217,8 +243,13 @@ object PlayerDeepSwap {
 		val player = automatedSafeContext.player
 		val homeSlot = action.choice.candidate.slotIndex
 		val homeStack = player.inventory.mainStacks.getOrNull(homeSlot)
-		if (homeStack == null || homeStack.isEmpty) {
-			// The tool left its home slot while queued; drop the stage.
+		if (homeStack == null || homeStack.isEmpty ||
+			!ItemStack.areEqual(homeStack, action.choice.stack)
+		) {
+			// The tool left its home slot while queued, or a different
+			// stack took its place (for example moved by hand while a
+			// screen was open, deferring this click past a drag); drop
+			// the stage instead of staging the wrong stack.
 			pending.removeFirst()
 			return false
 		}
