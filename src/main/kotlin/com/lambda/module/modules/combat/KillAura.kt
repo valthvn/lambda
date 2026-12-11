@@ -28,19 +28,28 @@ import com.lambda.config.settings.comparable.enumSetting
 import com.lambda.config.settings.numeric.doubleSetting
 import com.lambda.config.settings.numeric.intSetting
 import com.lambda.config.withEdits
+import com.lambda.context.AutomatedSafeContext
 import com.lambda.context.SafeContext
+import com.lambda.event.events.ConnectionEvent
+import com.lambda.event.events.HudRenderEvent
 import com.lambda.event.events.InventoryEvent
+import com.lambda.event.events.MovementEvent
 import com.lambda.event.events.TickEvent
 import com.lambda.event.listener.SafeListener.Companion.listen
-import com.lambda.interaction.container.containers.HotbarContainer
-import com.lambda.interaction.container.selection.select
-import com.lambda.interaction.container.selection.stackSelection
-import com.lambda.interaction.handler.handlers.ContainerHandler.findSlot
+import com.lambda.event.listener.UnsafeListener.Companion.listenUnsafe
+import com.lambda.interaction.manager.managers.hotbar.HiddenSwapKind
+import com.lambda.interaction.manager.managers.hotbar.HiddenSwapMode
+import com.lambda.interaction.manager.managers.hotbar.HiddenSwapSpec
 import com.lambda.interaction.manager.managers.hotbar.hotbarRequest
 import com.lambda.interaction.manager.managers.rotating.RotationManager
 import com.lambda.interaction.manager.managers.rotating.rotationRequest
+import com.lambda.interaction.tools.PlayerDeepSwap
+import com.lambda.interaction.tools.PlayerToolSearch
+import com.lambda.interaction.tools.ToolSearch
+import com.lambda.interaction.tools.WeaponSearch
 import com.lambda.module.Module
 import com.lambda.module.ModuleTag
+import com.lambda.module.modules.player.PacketMine
 import com.lambda.threading.withSafeAutomated
 import com.lambda.util.NamedEnum
 import com.lambda.util.item.ItemStackUtils.attackDamage
@@ -63,7 +72,7 @@ object KillAura : Module(
     private const val TARGETING_TAB = "Targeting"
 
     @Tab(GENERAL_TAB) private val rotationMode by enumSetting("Rotation Mode", RotationMode.Minimal)
-    @Tab(GENERAL_TAB) private val swap by boolSetting("Swap", true, "Swap to the item with the highest damage")
+    @Tab(GENERAL_TAB) private val swap by boolSetting("Swap", true, "Silently swap to the item with the highest damage; only the server-held slot changes, your selected slot and hand stay put")
     @Tab(GENERAL_TAB) private val disableWhileGliding by boolSetting("Disable While Gliding", false, "Disables when gliding with an elytra")
     @Tab(GENERAL_TAB) private val damageMode by enumSetting("Damage Mode", DamageMode.Dps)
     @Tab(GENERAL_TAB) private val attackMode by enumSetting("Attack Mode", AttackMode.Cooldown)
@@ -92,6 +101,24 @@ object KillAura : Module(
     private var hitDelay = 100.0
     private var cooldownFromSwap = false
 
+    /** Main-inventory home slots of weapons this module Deep Swap staged. */
+    private val stagedWeaponHomeSlots = mutableSetOf<Int>()
+    private var deepSwapIdleTicks = 0
+
+    /** Ticks without a target before staged weapons are restored. */
+    private const val DEEP_SWAP_IDLE_RESTORE_TICKS = 20
+
+    /** Listener priority so settle-gated Deep Swap clicks precede input-stage requests. */
+    private const val DEEP_SWAP_CLICK_PRIORITY = 1000
+
+    /**
+     * PacketMine registers the shared Deep Swap drivers while it is
+     * enabled; KillAura drives the same shared service only while
+     * PacketMine is disabled, so a pending click is never pumped twice
+     * when both modules are on.
+     */
+    private val deepSwapDriversActive: Boolean get() = PacketMine.isDisabled
+
     @Suppress("unused")
     enum class DamageMode(
         override val displayName: String,
@@ -106,6 +133,113 @@ object KillAura : Module(
             AttackMode.Cooldown -> cooldownFromSwap || player.getAttackCooldownProgress(0.5f + ticks) + cooldownShrink / 20f >= 1f
             AttackMode.Delay -> System.currentTimeMillis() - lastAttackTime + ticks * 50 >= hitDelay
         }
+
+    /**
+     * Queues the restore click for every weapon this module staged, so
+     * each displaced stack returns to its home hotbar slot. The click is
+     * settle-gated and attributed to this module's Packet Budget by the
+     * shared Deep Swap service.
+     */
+    private fun SafeContext.restoreStagedWeapons() {
+        if (stagedWeaponHomeSlots.isEmpty()) return
+        stagedWeaponHomeSlots.toList().forEach { homeSlot ->
+            PlayerDeepSwap.sessionForHomeSlot(homeSlot)?.let { session ->
+                PlayerDeepSwap.queueRestore(session, name)
+            }
+        }
+        stagedWeaponHomeSlots.clear()
+    }
+
+    /**
+     * Holds [slot] as the server-held slot through the shared Hidden
+     * Swap arbitration at weapon priority, above PacketMine mining, in
+     * silent mode: only held-slot packets are emitted (counted against
+     * this module's Packet Budget by the hotbar manager), while the
+     * client selected slot, hotbar rendering, and rendered hand stay
+     * with the player's own selection. Renewing the hold is what keeps
+     * the server fighting with the chosen weapon; attack simulation
+     * reads the server-held stack through the manager's stage window.
+     */
+    context(automatedSafeContext: AutomatedSafeContext)
+    private fun acquireWeapon(slot: Int): Boolean =
+        automatedSafeContext.hotbarRequest(slot) {
+            hiddenSwap(
+                HiddenSwapSpec(
+                    owner = name,
+                    priority = HiddenSwapSpec.WEAPON_PRIORITY,
+                    kind = HiddenSwapKind.Hold,
+                    mode = HiddenSwapMode.Silent,
+                    consumerModule = name
+                )
+            )
+        }.submit().done
+
+    /**
+     * Deep Swap staging for a best weapon that sits in the main
+     * inventory. The stage is queued when the weapon beats the hotbar
+     * baseline under the shared ranking; fighting then continues with
+     * the baseline weapon until the staged weapon lands in the hotbar,
+     * or defers this tick when the hotbar holds no baseline at all.
+     * Returns the hotbar slot to hold this tick, or null to defer.
+     */
+    context(automatedSafeContext: AutomatedSafeContext)
+    private fun stageBestWeapon(
+        best: PlayerToolSearch.WeaponChoice,
+        choices: List<PlayerToolSearch.WeaponChoice>
+    ): Int? {
+        val baseline = PlayerToolSearch.hotbarWeaponBaseline(choices)
+
+        // A live session claims this tool is staged but it sits in the
+        // main inventory again (moved by hand): restore the displaced
+        // stack and fight on with the baseline this tick, as PacketMine
+        // does for a stale tool session.
+        PlayerDeepSwap.sessionForHomeSlot(best.candidate.slotIndex)?.let { stale ->
+            stagedWeaponHomeSlots.remove(best.candidate.slotIndex)
+            PlayerDeepSwap.queueRestore(stale, name)
+            return baseline?.candidate?.slotIndex
+        }
+
+        if (baseline == null || WeaponSearch.beatsHotbarBaseline(best.candidate, baseline.candidate)) {
+            if (!PlayerDeepSwap.hasPendingStageFor(best.candidate.slotIndex)) {
+                val target = ToolSearch.chooseStagingSlot(
+                    PlayerToolSearch.hotbarWeaponSlotStates(choices),
+                    automatedSafeContext.player.inventory.selectedSlot
+                )
+                if (target != null &&
+                    PlayerDeepSwap.queueStage(PlayerToolSearch.deepSwapChoice(best), target, name)
+                ) {
+                    stagedWeaponHomeSlots.add(best.candidate.slotIndex)
+                }
+            }
+        }
+
+        return baseline?.candidate?.slotIndex
+    }
+
+    /**
+     * Picks the best weapon across all 36 inventory slots under the
+     * current damage mode and holds it as the server-held slot. A main
+     * inventory winner is Deep Swap staged first (see [stageBestWeapon]).
+     * Returns false when the attack must defer this tick: no baseline
+     * weapon to fight with while the winner stages, or the hidden swap
+     * hold was denied (for example while a visible item use excludes
+     * hidden swapping). With no weapon stack at all there is nothing to
+     * swap and the attack proceeds with the held item.
+     */
+    context(automatedSafeContext: AutomatedSafeContext)
+    private fun handleWeaponSwap(): Boolean {
+        val choices = PlayerToolSearch.weaponChoices { stack -> damageMode.block(automatedSafeContext, stack) }
+        if (choices.isEmpty()) return true
+
+        val best = PlayerToolSearch.bestWeapon(choices) ?: return true
+        val slot = if (WeaponSearch.needsTransfer(best.candidate)) {
+            stageBestWeapon(best, choices)
+        } else {
+            best.candidate.slotIndex
+        } ?: return false
+
+        return acquireWeapon(slot)
+    }
 
     init {
         setDefaultAutomationConfig()
@@ -123,6 +257,54 @@ object KillAura : Module(
 
         listen<InventoryEvent.HotbarSlot.Update> { cooldownFromSwap = true }
 
+        // Shared Deep Swap drivers for a main-inventory best weapon,
+        // active only while PacketMine does not drive the service.
+        listen<MovementEvent.InputUpdate> { event ->
+            if (deepSwapDriversActive) PlayerDeepSwap.onInputUpdate(event.input)
+        }
+
+        listen<TickEvent.Input.Post>({ DEEP_SWAP_CLICK_PRIORITY }) {
+            if (deepSwapDriversActive) withSafeAutomated { PlayerDeepSwap.executePendingClick() }
+        }
+
+        // Deep Swap HUD masking (hotbar HUD only; see PlayerDeepSwap).
+        listen<HudRenderEvent> { event ->
+            if (deepSwapDriversActive) PlayerDeepSwap.renderHudMask(event.context)
+        }
+
+        listen<TickEvent.Post> {
+            if (deepSwapDriversActive) {
+                PlayerDeepSwap.onTickEnd()
+                PlayerDeepSwap.pumpSettle()
+            }
+            // No target (or swapping turned off) for a while: restore
+            // every staged weapon so each displaced stack returns to
+            // its home hotbar slot.
+            if (!swap || target == null) {
+                if (stagedWeaponHomeSlots.isNotEmpty() &&
+                    ++deepSwapIdleTicks >= DEEP_SWAP_IDLE_RESTORE_TICKS
+                ) {
+                    restoreStagedWeapons()
+                    deepSwapIdleTicks = 0
+                }
+            } else {
+                deepSwapIdleTicks = 0
+            }
+        }
+
+        listenUnsafe<ConnectionEvent.Disconnect> {
+            // The server resends the inventory on reconnect: drop all
+            // staging state, as PacketMine does for its sessions.
+            PlayerDeepSwap.resetAll()
+            stagedWeaponHomeSlots.clear()
+            deepSwapIdleTicks = 0
+        }
+
+        onDisable {
+            restoreStagedWeapons()
+            deepSwapIdleTicks = 0
+        }
+
         listen<TickEvent.Pre> {
             if (disableWhileGliding && player.isGliding) return@listen
 
@@ -136,23 +318,7 @@ object KillAura : Module(
                                     RotationManager.serverRotation.castBox(entity.boundingBox, buildConfig.entityReach) != null)
                         }
 
-                if (swap) {
-                    val selection =
-                        stackSelection {
-                            sortedWith {
-                                compareByDescending {
-                                    damageMode.block(this@listen, it.stack)
-                                }
-                            }
-                        }
-
-                    val slot =
-                        findSlot(
-                            selection,
-                            HotbarContainer.select()
-                        ) ?: return@listen
-                    if (!hotbarRequest(slot.index).submit().done) return@listen
-                }
+                if (swap && !withSafeAutomated { handleWeaponSwap() }) return@listen
 
                 if (!rotated || !attackReady(0)) return@listen
 
