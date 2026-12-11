@@ -94,6 +94,38 @@ object MigrationUtils {
 		}
 	}
 
+	/**
+	 * Copies the unified ESP module's per-tab settings into the Entity ESP
+	 * module so an existing ESP configuration survives the ESP split.
+	 * Only the tabs that map unambiguously are copied; module-level settings
+	 * (Enabled, Keybind, ...) are not, so Entity ESP starts disabled with no
+	 * keybind and can run beside the unified ESP module. Block-entity
+	 * settings are dropped here; they belong to the later block/storage
+	 * ESP modules. The source ESP node is left untouched and an existing
+	 * Entity ESP node is never overwritten. Returns how many tabs were copied.
+	 */
+	fun copyEspSettingsToEntityEsp(rootNode: ObjectNode): Int {
+		if (rootNode.has("Entity ESP")) return 0
+		val sourceSettings = rootNode.get("ESP")?.get("Settings") as? ObjectNode ?: return 0
+
+		val tabs = listOf(
+			"General" to emptyList(),
+			"Entities" to listOf("Enable Block Entities", "Block Entities"),
+			"Colors" to listOf("Block Color")
+		)
+		val copiedTabs = tabs.mapNotNull { (tab, excluded) ->
+			val tabNode = sourceSettings.get(tab) as? ObjectNode ?: return@mapNotNull null
+			val copy = tabNode.deepCopy() as ObjectNode
+			excluded.forEach { copy.remove(it) }
+			tab to copy
+		}
+		if (copiedTabs.isEmpty()) return 0
+
+		val settings = rootNode.putObject("Entity ESP").putObject("Settings")
+		copiedTabs.forEach { (tab, copy) -> settings.set(tab, copy) }
+		return copiedTabs.size
+	}
+
 	fun moveContentsIntoSettings(configNode: ObjectNode) {
 		val settingsNode = configNode.objectNode()
 		configNode.propertyStream().forEach { (key, value) ->
