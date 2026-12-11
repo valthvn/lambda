@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Ticket 19 coordinator runner: ONE Baritone benchmark scenario per invocation.
+# Ticket 20 coordinator runner: ONE pathfinding benchmark scenario per invocation.
 #
 #   ./run-scenario.sh <scenario-id> <repeats> <log-path>
 #
@@ -22,13 +22,13 @@ LOG="${3:?usage: run-scenario.sh <scenario-id> <repeats> <log-path>}"
 TIMEOUT_S="${TIMEOUT_S:-900}"
 
 # Paths default to the local coordinator setup; CI overrides them via env.
-WORKTREE="${WORKTREE:-/tmp/opencode/vendetta-19}"
-SERVER_DIR="${SERVER_DIR:-/tmp/opencode/vendetta-19-server}"
+WORKTREE="${WORKTREE:-/tmp/opencode/vendetta-20}"
+SERVER_DIR="${SERVER_DIR:-/tmp/opencode/vendetta-20-server}"
 XVFB_BIN="${XVFB_BIN:-/tmp/opencode/xvfb-pkg/usr/bin/Xvfb}"
 DISPLAY_NUM="${DISPLAY_NUM:-:99}"
 SERVER_LOG="${LOG%.log}-server.log"
 REPORT_DIR="$WORKTREE/run/lambda/path-bench"
-RCON_PY="${RCON_PY:-/tmp/opencode/vendetta-19-rcon.py}"
+RCON_PY="${RCON_PY:-/tmp/opencode/vendetta-20-rcon.py}"
 
 CLIENT_PID=""
 SERVER_PID=""
@@ -111,7 +111,7 @@ x_ready() {
     [ -S "/tmp/.X11-unix/X${DISPLAY_NUM#:}" ] && return 0
     command -v xdpyinfo >/dev/null 2>&1 && DISPLAY=$DISPLAY_NUM xdpyinfo >/dev/null 2>&1
 }
-XVFB_LOG="${TMPDIR:-/tmp}/vendetta19-xvfb.log"
+XVFB_LOG="${TMPDIR:-/tmp}/vendetta20-xvfb.log"
 if ! x_ready; then
     mkdir -p "$(dirname "$XVFB_LOG")"
     setsid bash -c "exec '$XVFB_BIN' $DISPLAY_NUM -screen 0 1280x720x24 > '$XVFB_LOG' 2>&1" \
@@ -168,7 +168,7 @@ deadline=$((SECONDS + TIMEOUT_S))
 result=""
 new_report=""
 while [ "$SECONDS" -lt "$deadline" ]; do
-    for f in "$REPORT_DIR"/"$SCENARIO"-baritone-*.txt; do
+    for f in "$REPORT_DIR"/"$SCENARIO"-*.txt; do
         [ -e "$f" ] || continue
         base="$(basename "$f")"
         if ! printf '%s\n' "$before_reports" | grep -qx "$base"; then
@@ -190,7 +190,7 @@ done
 # client a few seconds to flush, then re-check once for late reports.
 sleep 5
 if [ -z "$new_report" ]; then
-    for f in "$REPORT_DIR"/"$SCENARIO"-baritone-*.txt; do
+    for f in "$REPORT_DIR"/"$SCENARIO"-*.txt; do
         [ -e "$f" ] || continue
         base="$(basename "$f")"
         printf '%s\n' "$before_reports" | grep -qx "$base" || new_report="$f"

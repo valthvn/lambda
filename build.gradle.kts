@@ -15,6 +15,9 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+import java.io.File
+import java.net.URL
+import java.security.MessageDigest
 import java.util.*
 
 val modId: String by project
@@ -33,7 +36,51 @@ val ktorVersion: String by project
 val jacksonVersion: String by project
 val mockkVersion: String by project
 val lwjglVersion: String by project
-val baritoneVersion: String by project
+val sopranoVersion: String by project
+val sopranoSha256: String by project
+
+// Fetches the pinned Soprano release jar into libs/ when it is missing or
+// its sha256 does not match sopranoSha256, so plain builds (CI dev build,
+// local compile) work without a manual download step. This runs at
+// configuration time because Loom resolves local mod jars while the
+// project is being configured, before any task can run. The jar is
+// ignored by git (*.jar) and is a dependency only; Soprano sources never
+// enter this tree.
+val sopranoJarFile = layout.projectDirectory.file("libs/soprano-api-fabric-$sopranoVersion.jar").asFile
+
+fun sha256Of(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    file.inputStream().use { input ->
+        val buffer = ByteArray(8192)
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            digest.update(buffer, 0, read)
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
+if (!(sopranoJarFile.isFile && sha256Of(sopranoJarFile) == sopranoSha256.lowercase())) {
+    val sopranoUrl = URL(
+        "https://github.com/AverWasTaken/soprano/releases/download/" +
+            "soprano-v$sopranoVersion/soprano-api-fabric-$sopranoVersion.jar"
+    )
+    sopranoJarFile.parentFile.mkdirs()
+    val sopranoTmp = File.createTempFile("soprano-", ".jar.part")
+    try {
+        sopranoUrl.openStream().use { input -> sopranoTmp.outputStream().use { output -> input.copyTo(output) } }
+        check(sha256Of(sopranoTmp) == sopranoSha256.lowercase()) {
+            "Soprano jar sha256 mismatch for $sopranoUrl (expected $sopranoSha256)"
+        }
+        if (!sopranoTmp.renameTo(sopranoJarFile)) {
+            sopranoTmp.copyTo(sopranoJarFile, overwrite = true)
+        }
+        logger.lifecycle("Downloaded and verified ${sopranoJarFile.name} from $sopranoUrl")
+    } finally {
+        sopranoTmp.delete()
+    }
+}
 val sodiumVersion: String by project
 val litematicaVersion: String by project
 val maLiLibVersion: String by project
@@ -212,7 +259,12 @@ dependencies {
     includeLib("tools.jackson.module:jackson-module-kotlin:$jacksonVersion")
 
     // Add mods
-    modImplementation("com.github.rfresh2:baritone-fabric:$baritoneVersion")
+    // Ticket 20 measures Soprano through the Baritone-API adapter: the
+    // released api-flavor Fabric jar (see gradle.properties for the exact
+    // version and sha256). It is fetched and hash-verified into libs/ by
+    // the pathbench workflow; LGPL-3.0 dependency consumption only, its
+    // source is never vendored into Lambda.
+    modImplementation(files("libs/soprano-api-fabric-$sopranoVersion.jar"))
     modCompileOnly("maven.modrinth:sodium:$sodiumVersion")
     modCompileOnly("maven.modrinth:malilib:$maLiLibVersion")
     modCompileOnly("maven.modrinth:litematica:$litematicaVersion")

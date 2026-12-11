@@ -88,6 +88,6 @@ interface PathfindingBackend {
     companion object {
         /** The single active Pathfinding Backend. */
         @JvmStatic
-        val active: PathfindingBackend = BaritonePathfindingBackend
+        val active: PathfindingBackend = SopranoPathfindingBackend
     }
 }

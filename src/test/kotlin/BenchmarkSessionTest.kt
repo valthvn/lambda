@@ -6,8 +6,10 @@
  * this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+import com.lambda.pathfinding.SopranoPathfindingBackend
 import com.lambda.pathfinding.benchmark.BenchmarkBackendException
 import com.lambda.pathfinding.benchmark.BenchmarkEvent
+import com.lambda.pathfinding.benchmark.benchmarkCandidateId
 import com.lambda.pathfinding.benchmark.BenchmarkReport
 import com.lambda.pathfinding.benchmark.BenchmarkScenarios
 import com.lambda.pathfinding.benchmark.BenchmarkSession
@@ -48,6 +50,14 @@ class BenchmarkSessionTest {
         grimFlagsTotal = grimFlagsTotal,
         cpuNanos = cpuNanos
     )
+
+    @Test
+    fun `the soprano candidate measures under its own name`() {
+        // Reports and the auto-driver's expected-backend guard derive the
+        // candidate id from the adapter implementation, so a Soprano run
+        // must label itself soprano, never baritone.
+        assertEquals("soprano", benchmarkCandidateId(SopranoPathfindingBackend))
+    }
 
     @Test
     fun `a successful attempt records packets cpu grim and path validity`() {
