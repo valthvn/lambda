@@ -31,7 +31,6 @@ import com.lambda.config.withEdits
 import com.lambda.context.AutomatedSafeContext
 import com.lambda.context.SafeContext
 import com.lambda.event.events.ConnectionEvent
-import com.lambda.event.events.HudRenderEvent
 import com.lambda.event.events.InventoryEvent
 import com.lambda.event.events.MovementEvent
 import com.lambda.event.events.TickEvent
@@ -316,11 +315,9 @@ object KillAura : Module(
             if (deepSwapDriversActive) withSafeAutomated { PlayerDeepSwap.executePendingClick() }
         }
 
-        // Deep Swap HUD masking (hotbar HUD only; see PlayerDeepSwap).
-        listen<HudRenderEvent> { event ->
-            if (deepSwapDriversActive) PlayerDeepSwap.renderHudMask(event.context)
-        }
-
+        // Deep Swap HUD masking needs no module driver: the hotbar
+        // render interception resolves masked stacks from the shared
+        // staging sessions (see PlayerDeepSwap).
         listen<TickEvent.Post> {
             if (deepSwapDriversActive) {
                 PlayerDeepSwap.onTickEnd()

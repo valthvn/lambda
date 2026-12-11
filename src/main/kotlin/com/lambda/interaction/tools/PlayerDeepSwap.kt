@@ -22,8 +22,10 @@ import com.lambda.interaction.manager.managers.inventory.inventoryRequest
 import com.lambda.network.OutboundPacketCounter
 import com.lambda.util.player.MovementUtils.update
 import com.lambda.util.player.SlotUtils.inventorySlots
-import net.minecraft.client.gui.DrawContext
+import net.minecraft.client.MinecraftClient
 import net.minecraft.client.input.Input
+import net.minecraft.entity.player.PlayerInventory
+import net.minecraft.item.Item
 import net.minecraft.item.ItemStack
 import net.minecraft.util.PlayerInput
 
@@ -41,15 +43,17 @@ import net.minecraft.util.PlayerInput
  * [DeepSwapSessionRegistry]); restoring a session swaps the tool back
  * to its home slot and returns the displaced stack to the hotbar slot
  * it was parked from. While a session is live the hotbar HUD masks the
- * displaced stack over the staged slot, except the client-selected
- * slot, which always shows the real stack. Every click is attributed
- * to the issuing module's Packet Budget, like the Tool Search transfer
- * clicks in [PlayerToolSearch].
+ * staged slot by rendering the displaced stack in its place (see
+ * [maskedStackForHud], consumed by the hotbar render interception),
+ * except the client-selected slot, which always shows the real stack;
+ * staging never targets the selected slot, so the hand cannot visibly
+ * swap. Every click is attributed to the issuing module's Packet
+ * Budget, like the Tool Search transfer clicks in [PlayerToolSearch].
  *
  * The module registers the event listeners that drive this service:
  * input zeroing on movement input updates, pending-click execution
- * after the input stage of a tick, tick-end housekeeping, and HUD
- * masking. This object itself only holds state and performs clicks.
+ * after the input stage of a tick, and tick-end housekeeping. This
+ * object itself only holds state and performs clicks.
  */
 object PlayerDeepSwap {
 
@@ -75,12 +79,19 @@ object PlayerDeepSwap {
 	private val budget = ActionWindowClickBudget()
 	private val pending = ArrayDeque<PendingAction>()
 
-	/** Hotbar fill hiding a staged tool whose displaced stack was empty. */
-	private const val MASK_FILL_COLOR = 0xFF1B1B1B.toInt()
+	/**
+	 * The item staged into each live session's hotbar slot, recorded at
+	 * click time so HUD masking can stop the moment the player moves
+	 * the staged stack by hand (the reference validates the staged
+	 * item the same way before masking).
+	 */
+	private val stagedItems = mutableMapOf<Int, Item>()
 
 	val sessions: List<DeepSwapSession> get() = registry.sessions
 
 	fun sessionForHomeSlot(toolHomeSlot: Int): DeepSwapSession? = registry.sessionForHomeSlot(toolHomeSlot)
+
+	fun sessionForHotbarSlot(hotbarSlot: Int): DeepSwapSession? = registry.sessionForHotbarSlot(hotbarSlot)
 
 	fun hasPendingStageFor(toolHomeSlot: Int): Boolean =
 		pending.filterIsInstance<StageAction>().any { it.choice.candidate.slotIndex == toolHomeSlot }
@@ -169,6 +180,15 @@ object PlayerDeepSwap {
 		registry.sessions.forEach { queueRestore(it, consumerModule) }
 	}
 
+	/**
+	 * Drops a queued restore for [hotbarSlot] without touching the live
+	 * session: mining resumed with the staged tool, so the session is
+	 * reused for the next block instead of being swapped home under it.
+	 */
+	fun cancelPendingRestore(hotbarSlot: Int) {
+		pending.removeAll { it is RestoreAction && it.session.hotbarSlot == hotbarSlot }
+	}
+
 	/** Arms the settle for the next input tick when a click is pending. */
 	context(safeContext: SafeContext)
 	fun pumpSettle() {
@@ -253,6 +273,16 @@ object PlayerDeepSwap {
 			pending.removeFirst()
 			return false
 		}
+		// Revalidate the target at click time: the player may have
+		// scrolled onto the queued slot while the settle was pending
+		// (staging there would visibly put the tool in hand), or
+		// another consumer's session may have claimed it meanwhile.
+		if (!DeepSwapTiming.isStagingTargetUsable(action.targetHotbarSlot, player.inventory.selectedSlot) ||
+			registry.sessionForHotbarSlot(action.targetHotbarSlot) != null
+		) {
+			pending.removeFirst()
+			return false
+		}
 		val screenSlotId = player.inventorySlots.getOrNull(homeSlot - 9)?.id ?: return false
 		val displacedWasEmpty = player.inventory.mainStacks.getOrNull(action.targetHotbarSlot)?.isEmpty ?: true
 
@@ -267,7 +297,9 @@ object PlayerDeepSwap {
 			displacedWasEmpty = displacedWasEmpty,
 			candidate = action.choice.candidate
 		)
-		registry.add(session).evicted?.let { evicted ->
+		val addResult = registry.add(session)
+		if (addResult.added) stagedItems[session.hotbarSlot] = action.choice.stack.item
+		addResult.evicted?.let { evicted ->
 			// Safety net for the bound: a session evicted at execution
 			// time still gets its displaced stack restored.
 			pending.addLast(RestoreAction(evicted, action.consumerModule))
@@ -286,6 +318,7 @@ object PlayerDeepSwap {
 		if (stagedStack == null || stagedStack.isEmpty) {
 			// The staged tool is gone (moved by hand); drop the stale session.
 			registry.remove(session.hotbarSlot)
+			stagedItems.remove(session.hotbarSlot)
 			pending.removeFirst()
 			return false
 		}
@@ -300,6 +333,7 @@ object PlayerDeepSwap {
 		if (!request.submit(false).done) return false
 
 		registry.remove(session.hotbarSlot)
+		stagedItems.remove(session.hotbarSlot)
 		recordClick(action.consumerModule)
 		gate.onClickExecuted()
 		pending.removeFirst()
@@ -327,35 +361,33 @@ object PlayerDeepSwap {
 	fun resetAll() {
 		registry.clear()
 		pending.clear()
+		stagedItems.clear()
 		gate.reset()
 		budget.reset()
 	}
 
 	/**
-	 * Masks the displaced stack over each staged hotbar slot in the
-	 * hotbar HUD only, except the client-selected slot, which always
-	 * shows the real stack. Slots whose displaced stack was empty are
-	 * blanked. The coordinates match the vanilla hotbar item layout:
-	 * items are 16px sprites at centre − 90 + slot·20 + 2, height − 19.
+	 * The stack hotbar slot [slot] should render with, or null to render
+	 * the real stack. Consumed by the hotbar render interception
+	 * (`InGameHudHotbarMaskMixin`), which substitutes this stack for
+	 * `PlayerInventory.getStack(slot)` inside `renderHotbar` only, so
+	 * the displaced stack (parked in the tool's home slot; empty when
+	 * the staged slot was empty) draws exactly where vanilla draws the
+	 * staged tool, overlay included. Null when no live session claims
+	 * the slot, when the slot is the client-selected one (it always
+	 * shows the real stack; staging never targets it, and a session
+	 * whose slot the player scrolls onto is restored by the consumer),
+	 * or when the staged item left the slot by hand.
 	 */
-	context(safeContext: SafeContext)
-	fun renderHudMask(context: DrawContext) {
-		val player = safeContext.player
-		val mc = safeContext.mc
-		if (registry.size == 0 || mc.currentScreen != null) return
-		val selectedSlot = player.inventory.selectedSlot
-		for (session in registry.sessions) {
-			if (session.hotbarSlot == selectedSlot) continue
-			val x = context.scaledWindowWidth / 2 - 90 + session.hotbarSlot * 20 + 2
-			val y = context.scaledWindowHeight - 19
-			val displaced = player.inventory.mainStacks.getOrNull(session.toolHomeSlot)
-			if (displaced == null || displaced.isEmpty) {
-				context.fill(x, y, x + 16, y + 16, MASK_FILL_COLOR)
-			} else {
-				context.drawItem(displaced, x, y)
-				context.drawStackOverlay(mc.textRenderer, displaced, x, y)
-			}
-		}
+	fun maskedStackForHud(inventory: PlayerInventory, slot: Int): ItemStack? {
+		val player = MinecraftClient.getInstance().player ?: return null
+		if (player.inventory !== inventory || registry.size == 0) return null
+		val session = registry.sessionForHotbarSlot(slot) ?: return null
+		val stagedItem = stagedItems[slot] ?: return null
+		val hotbarStack = inventory.mainStacks.getOrNull(slot)
+		val showsStagedItem = hotbarStack == null || hotbarStack.isEmpty || hotbarStack.item == stagedItem
+		if (!shouldMaskStagedSlot(registry.sessions, slot, inventory.selectedSlot, showsStagedItem)) return null
+		return inventory.mainStacks.getOrNull(session.toolHomeSlot) ?: ItemStack.EMPTY
 	}
 
 	private const val EDGE_THRESHOLD = 0.25

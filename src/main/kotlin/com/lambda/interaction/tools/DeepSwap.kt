@@ -181,6 +181,30 @@ object DeepSwapTiming {
 	/** Whether break [progress] has reached [effectivePoint]. */
 	fun hasReached(progress: Float, effectivePoint: Float): Boolean =
 		progress >= effectivePoint
+
+	/**
+	 * Idle ticks before staged tools restore once mining stops: the
+	 * reference schedules the restore one tick past the swap release
+	 * delay and refreshes that countdown every tick mining is active,
+	 * so sessions persist across consecutive blocks and only restore
+	 * after [releaseDelayTicks] + 1 consecutive idle ticks.
+	 */
+	fun idleRestoreTicks(releaseDelayTicks: Int): Int =
+		(releaseDelayTicks + 1).coerceAtLeast(1)
+
+	/** Whether [idleTicks] consecutive idle ticks reach the restore point. */
+	fun idleRestoreDue(idleTicks: Int, releaseDelayTicks: Int): Boolean =
+		idleTicks >= idleRestoreTicks(releaseDelayTicks)
+
+	/**
+	 * Whether [targetHotbarSlot] may still receive a staging click right
+	 * now: a valid hotbar slot that is not the client-selected slot.
+	 * Revalidated at click time because the player may have scrolled
+	 * onto the queued target while the settle was pending; staging
+	 * into the selected slot would visibly put the tool in hand.
+	 */
+	fun isStagingTargetUsable(targetHotbarSlot: Int, selectedSlot: Int): Boolean =
+		targetHotbarSlot in 0..8 && targetHotbarSlot != selectedSlot
 }
 
 /**
@@ -272,3 +296,22 @@ class DeepSwapSessionRegistry(private val maxSessions: Int = MAX_SESSIONS) {
  */
 fun maskedHotbarSlots(sessions: Iterable<DeepSwapSession>, clientSelectedSlot: Int): List<Int> =
 	sessions.map { it.hotbarSlot }.filter { it != clientSelectedSlot }
+
+/**
+ * Whether hotbar slot [slot] should render its displaced stack instead
+ * of the staged stack right now: a live session claims the slot, the
+ * slot is not the client-selected one (the selected slot always shows
+ * the real stack, so the hand cannot visibly swap; staging itself
+ * never targets the selected slot), and the slot still holds the
+ * staged item ([hotbarShowsStagedItem] is false once the player moved
+ * it by hand, after which the real contents show again).
+ */
+fun shouldMaskStagedSlot(
+	sessions: Iterable<DeepSwapSession>,
+	slot: Int,
+	clientSelectedSlot: Int,
+	hotbarShowsStagedItem: Boolean
+): Boolean {
+	if (slot == clientSelectedSlot || !hotbarShowsStagedItem) return false
+	return sessions.any { it.hotbarSlot == slot }
+}

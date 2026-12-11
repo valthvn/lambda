@@ -117,6 +117,19 @@ object ToolSearch {
 	}
 
 	/**
+	 * Whether a winning main-inventory candidate must be staged
+	 * immediately instead of waiting for the break-progress swap point:
+	 * when there is no hotbar baseline at all, or the baseline cannot
+	 * harvest the block (fists or junk against obsidian). Progress
+	 * measured with such a baseline crawls at its near-zero delta, so
+	 * gating the staging click on it would effectively never stage;
+	 * the reference stages the deep tool on the first tick and only
+	 * gates the server-held swap itself on break progress.
+	 */
+	fun baselineNeedsImmediateStage(baseline: ToolCandidate?): Boolean =
+		baseline == null || !baseline.harvestCapable
+
+	/**
 	 * Chooses the hotbar slot a Deep Swap candidate is staged into, in
 	 * precedence order: the designated staging slot, then the caller's
 	 * preferred slot (its cheap-tool scan pick), then an automatically
