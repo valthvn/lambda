@@ -49,6 +49,13 @@ public class HandledScreenMixin {
         MouseTweaks.INSTANCE.handleMouseDragged((Screen) (Object) this, click.x(), click.y(), click.button());
     }
 
+    @Inject(method = "mouseScrolled", at = @At("HEAD"), cancellable = true)
+    private void onMouseScrolled(double mouseX, double mouseY, double horizontalAmount, double verticalAmount, CallbackInfoReturnable<Boolean> cir) {
+        if (MouseTweaks.INSTANCE.handleMouseScrolled((Screen) (Object) this, mouseX, mouseY, verticalAmount)) {
+            cir.setReturnValue(true);
+        }
+    }
+
     @Inject(method = "mouseReleased", at = @At("HEAD"), cancellable = true)
     private void onMouseReleased(Click click, CallbackInfoReturnable<Boolean> cir) {
         MouseTweaks.INSTANCE.handleMouseReleased((Screen) (Object) this, click.button());
