@@ -58,6 +58,7 @@ import com.lambda.gui.menu.ConfigDialog
 import com.lambda.gui.menu.LoaderPromptDialog
 import com.lambda.gui.menu.MenuBar
 import com.lambda.gui.menu.NewAutomationConfigDialog
+import com.lambda.gui.menu.SocialsDialog
 import com.lambda.gui.theme.Look
 import com.lambda.module.HudModule
 import com.lambda.module.ModuleTag
@@ -69,6 +70,7 @@ private class RowLayout(var row: Triple<Dp, Dp, Dp>, var shown: Boolean = false)
 internal sealed interface ClickGuiDialog {
 	data object About : ClickGuiDialog
 	data object NewAutomationConfig : ClickGuiDialog
+	data object Socials : ClickGuiDialog
 	data class Settings(val config: Config) : ClickGuiDialog
 }
 
@@ -200,6 +202,7 @@ internal fun ClickGui() {
 		prompt != null -> LoaderPromptDialog(prompt)
 		dialog is ClickGuiDialog.About -> AboutDialog(closeDialog)
 		dialog is ClickGuiDialog.NewAutomationConfig -> NewAutomationConfigDialog(closeDialog)
+		dialog is ClickGuiDialog.Socials -> SocialsDialog(closeDialog)
 		dialog is ClickGuiDialog.Settings -> ConfigDialog(dialog.config, closeDialog)
 	}
 }

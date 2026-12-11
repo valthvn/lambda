@@ -353,6 +353,7 @@ private fun LambdaMenu() {
 	MenuItem("HUD Settings...") { ClickGuiState.dialog = ClickGuiDialog.Settings(HudConfig) }
 	MenuItem("Lambda API Settings...") { ClickGuiState.dialog = ClickGuiDialog.Settings(LambdaAPI) }
 	MenuItem("Baritone Settings...") { ClickGuiState.dialog = ClickGuiDialog.Settings(BaritoneHandler) }
+	MenuItem("Friends and Enemies...") { ClickGuiState.dialog = ClickGuiDialog.Socials }
 	MenuDivider()
 	Submenu("Open Folder") {
 		FolderItem("Lambda Folder", FolderRegistry.lambda)

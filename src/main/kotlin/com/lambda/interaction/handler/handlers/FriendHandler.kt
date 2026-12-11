@@ -20,6 +20,7 @@ package com.lambda.interaction.handler.handlers
 import com.lambda.Lambda
 import com.lambda.Lambda.LOG
 import com.lambda.command.CommandRegistry
+import com.lambda.command.commands.EnemyCommand
 import com.lambda.command.commands.FriendCommand
 import com.lambda.config.Config
 import com.lambda.config.categories.FriendCategory
@@ -222,6 +223,30 @@ object FriendHandler : Config(
 	    text(name)
 	    literal(" from your friend list ")
 	    clickEvent(ClickEvents.suggestCommand("${CommandRegistry.prefix}${FriendCommand.name} add ${name.string}")) {
+		    styled(underlined = true, color = Color.LIGHT_GRAY) {
+			    literal("[Undo]")
+		    }
+	    }
+    }
+
+    fun enemiedText(name: String): Text = enemiedText(Text.of(name))
+    fun enemiedText(name: Text) = buildText {
+	    literal(Color.RED, "Added ")
+	    text(name)
+	    literal(" to your enemy list ")
+	    clickEvent(ClickEvents.suggestCommand("${CommandRegistry.prefix}${EnemyCommand.name} remove ${name.string}")) {
+		    styled(underlined = true, color = Color.LIGHT_GRAY) {
+			    literal("[Undo]")
+		    }
+	    }
+    }
+
+    fun unenemiedText(name: String): Text = unenemiedText(Text.of(name))
+    fun unenemiedText(name: Text) = buildText {
+	    literal(Color.RED, "Removed ")
+	    text(name)
+	    literal(" from your enemy list ")
+	    clickEvent(ClickEvents.suggestCommand("${CommandRegistry.prefix}${EnemyCommand.name} ${name.string}")) {
 		    styled(underlined = true, color = Color.LIGHT_GRAY) {
 			    literal("[Undo]")
 		    }
