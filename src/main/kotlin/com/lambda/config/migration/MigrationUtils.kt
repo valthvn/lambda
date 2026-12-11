@@ -148,6 +148,27 @@ object MigrationUtils {
 		return 1
 	}
 
+	/**
+	 * Copies the existing Search module's block list into the Block ESP
+	 * module so a configured block-search selection survives the ESP
+	 * split. The block list is the one Search setting that maps
+	 * unambiguously: Block ESP highlights exactly those blocks, while
+	 * Search's entity, natural-color, and tracer settings have no Block
+	 * ESP counterpart and stay with Search. Block ESP's own fill, line,
+	 * mesh, and outline defaults are new defaults equal to Search's
+	 * built-in defaults, documented on the module. The source Search
+	 * node is left untouched and an existing Block ESP node is never
+	 * overwritten. Returns 1 when the block list was copied, otherwise 0.
+	 */
+	fun copySearchBlocksToBlockEsp(rootNode: ObjectNode): Int {
+		if (rootNode.has("Block ESP")) return 0
+		val blocks = rootNode.get("Search")?.get("Settings")?.get("Blocks") ?: return 0
+
+		val settings = rootNode.putObject("Block ESP").putObject("Settings")
+		settings.set("Blocks", blocks.deepCopy())
+		return 1
+	}
+
 	fun moveContentsIntoSettings(configNode: ObjectNode) {
 		val settingsNode = configNode.objectNode()
 		configNode.propertyStream().forEach { (key, value) ->
