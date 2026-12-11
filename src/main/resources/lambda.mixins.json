@@ -56,6 +56,7 @@
     "render.FogRendererMixin",
     "render.GameRendererMixin",
     "render.GuiRendererMixin",
+    "render.HandledScreenAccessorMixin",
     "render.HandledScreenMixin",
     "render.HeadFeatureRendererMixin",
     "render.HeldItemRendererMixin",
