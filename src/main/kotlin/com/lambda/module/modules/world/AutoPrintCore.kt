@@ -28,7 +28,10 @@ enum class AutoPrintStopReason(val description: String) {
     PLAYER_DEATH("you died"),
     SCHEMATIC_UNLOADED("the loaded Schematic was unloaded"),
     SCHEMATIC_CHANGED("the loaded Schematic changed"),
-    PLACEMENT_RETRIES_EXHAUSTED("placement retries were exhausted")
+    PLACEMENT_RETRIES_EXHAUSTED("placement retries were exhausted"),
+    MATERIAL_NOT_FOUND("a needed material was not found in any selected Supply Container"),
+    SUPPLY_CONTAINER_UNREACHABLE("a Supply Container could not be reached"),
+    INVENTORY_FULL("there is no inventory space for a fetched material")
 }
 
 /**
@@ -80,7 +83,9 @@ object AutoPrintPlanner {
  * The retry and safety-stop state of one Auto Print run, extracted
  * headlessly from the module. A session binds to the fingerprint of the
  * Schematic loaded when the run started; death, the Schematic being
- * unloaded or changed, and a placement exhausting its retries stop it.
+ * unloaded or changed, a placement exhausting its retries, and the
+ * supply fetching stops (material nowhere, container unreachable, no
+ * inventory space) stop it.
  * Once stopped, a session reports its original stop reason forever —
  * resuming always means a new session, created by the module on manual
  * re-enable.
@@ -125,6 +130,18 @@ class AutoPrintSession(private val maxRetries: Int) {
     /** Player death always stops the session. */
     fun onPlayerDeath(): AutoPrintStopReason? =
         stopReason ?: stop(AutoPrintStopReason.PLAYER_DEATH)
+
+    /** A needed material held by no selected Supply Container stops the session. */
+    fun onMaterialNotFound(): AutoPrintStopReason? =
+        stopReason ?: stop(AutoPrintStopReason.MATERIAL_NOT_FOUND)
+
+    /** A Supply Container that cannot be reached or opened stops the session. */
+    fun onSupplyContainerUnreachable(): AutoPrintStopReason? =
+        stopReason ?: stop(AutoPrintStopReason.SUPPLY_CONTAINER_UNREACHABLE)
+
+    /** A fetch with nowhere to put the items stops the session. */
+    fun onInventoryFull(): AutoPrintStopReason? =
+        stopReason ?: stop(AutoPrintStopReason.INVENTORY_FULL)
 
     /**
      * Records one failed attempt at [pos]. The session stops when the

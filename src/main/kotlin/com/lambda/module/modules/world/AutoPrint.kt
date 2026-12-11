@@ -30,16 +30,25 @@ import com.lambda.event.events.TickEvent
 import com.lambda.event.listener.SafeListener.Companion.listen
 import com.lambda.graphics.mc.builder.box
 import com.lambda.graphics.mc.renderer.TickedRenderer.Companion.tickedRenderer
+import com.lambda.interaction.container.ContainerSerializer
+import com.lambda.interaction.container.selection.ContainerSelection
+import com.lambda.interaction.container.selection.select
 import com.lambda.interaction.construction.blueprint.TickingBlueprint.Companion.tickingBlueprint
 import com.lambda.interaction.construction.verify.TargetState
+import com.lambda.interaction.handler.handlers.ContainerHandler.accessedPlacedContainer
 import com.lambda.module.Module
 import com.lambda.module.ModuleTag
+import com.lambda.network.OutboundPacketCounter
 import com.lambda.pathfinding.PathfindingBackend
 import com.lambda.task.Task
 import com.lambda.task.start
 import com.lambda.task.tasks.build
+import com.lambda.task.tasks.openContainer
+import com.lambda.task.tasks.transfer
+import com.lambda.threading.withSafeAutomated
 import com.lambda.util.BlockUtils.blockPos
 import com.lambda.util.BlockUtils.blockState
+import com.lambda.util.BlockUtils.isEmpty
 import com.lambda.util.BlockUtils.matches
 import com.lambda.util.CommunicationUtils.info
 import com.lambda.util.CommunicationUtils.logError
@@ -47,6 +56,7 @@ import com.lambda.util.EntityUtils.getClosestPointTo
 import com.lambda.util.PlayerBuildLayerUtils.inSchematic
 import com.lambda.util.math.distSq
 import com.lambda.util.math.setAlpha
+import com.lambda.util.world.Dimension
 import com.lambda.util.world.raycast.RayCastUtils.blockResult
 import fi.dy.masa.litematica.data.DataManager
 import fi.dy.masa.litematica.world.SchematicWorldHandler
@@ -56,6 +66,9 @@ import kotlin.math.pow
 import net.minecraft.block.BlockState
 import net.minecraft.block.ChestBlock
 import net.minecraft.block.ShulkerBoxBlock
+import net.minecraft.item.Item
+import net.minecraft.item.ItemStack
+import net.minecraft.item.Items
 import net.minecraft.util.math.BlockPos
 import net.minecraft.util.math.Box
 import org.lwjgl.glfw.GLFW
@@ -78,9 +91,23 @@ import org.lwjgl.glfw.GLFW
  * a Supply Container. The click is cancelled before it can open or break
  * anything, the selection is highlighted client-only while Auto Print is
  * enabled, and it persists in its own configuration
- * ([SupplyContainerConfig]). Supply Container fetching and elytra travel
- * are later tickets and hook into the travel decision in
- * [travelToTarget]; they are not implemented here.
+ * ([SupplyContainerConfig]).
+ *
+ * When a material the current layer needs is missing from the carried
+ * inventory and no reachable placement can progress without it, Auto
+ * Print fetches it (ticket 26): it walks through the Pathfinding Backend
+ * to the nearest selected Supply Container holding the material, opens
+ * it in place — placed shulker boxes included, their direct contents
+ * withdrawable; a shulker box item is taken only when the Schematic
+ * needs shulker boxes as material — withdraws the shortfall, and
+ * resumes building. A material held by no selected container stops the
+ * run with a chat notification naming it; resuming is manual, through
+ * re-enabling the module. Container contents are the direct stacks
+ * Lambda already knows (the saved placed containers, refreshed every
+ * time one is opened). Fetch travel and container clicks are counted
+ * in this module's Packet Budget reporting. Elytra travel mode,
+ * including fetching fireworks for it, is ticket 27 and hooks into the
+ * same fetch decision; this ticket always walks.
  */
 @Suppress("unused")
 object AutoPrint : Module(
@@ -128,7 +155,17 @@ object AutoPrint : Module(
     private var goalIssued = false
     private var lastGoalIssueTick = 0L
 
+    private var fetchPlan: SupplyFetchDecision.Fetch<Item>? = null
+    private var fetchPhase = FetchPhase.TRAVEL
+    private var fetchTask: Task<*>? = null
+    private var fetchItemCountBefore = 0
+    private var fetchPacketStartTotal = 0L
+
     private var completionNotified = false
+
+    private enum class FetchPhase {
+        TRAVEL, OPENING, WITHDRAWING
+    }
 
     private val litematicaAvailable by lazy {
         runCatching {
@@ -151,6 +188,9 @@ object AutoPrint : Module(
 
         onDisable {
             stopBuildTask()
+            fetchTask?.cancel()
+            fetchTask = null
+            attributeFetchPackets()
             PathfindingBackend.active.cancel(this@AutoPrint)
             resetTracking()
         }
@@ -184,6 +224,7 @@ object AutoPrint : Module(
 
             if (scan.layerY == null) {
                 stopBuildTask()
+                stopFetching()
                 resetTracking()
                 if (fingerprint != null && !completionNotified) {
                     completionNotified = true
@@ -193,8 +234,32 @@ object AutoPrint : Module(
             }
             completionNotified = false
 
+            // A fetch in progress owns the tick until it completes or
+            // stops the run: travel to the container, open it, withdraw,
+            // then normal building (including travelling back) resumes.
+            if (fetchPlan != null) {
+                handleFetchTick()
+                return@listen
+            }
+
             val targets = AutoPrintPlanner.currentLayerTargets(scan.incomplete.keys, player.blockPos)
             val target = targets.firstOrNull() ?: return@listen
+
+            when (val decision = evaluateSupplyFetch(scan, targets)) {
+                is SupplyFetchDecision.Fetch -> {
+                    startFetch(decision)
+                    return@listen
+                }
+
+                is SupplyFetchDecision.Missing -> {
+                    session.onMaterialNotFound()?.let { reason ->
+                        safetyStop(reason, materialName = decision.item.name.string)
+                    }
+                    return@listen
+                }
+
+                else -> Unit
+            }
 
             if (!isInReach(target)) {
                 travelToTarget(target)
@@ -278,13 +343,29 @@ object AutoPrint : Module(
 
     /**
      * Travels to [target] through the Pathfinding Backend interface only.
-     * Supply Container fetching (tickets 25/26) and elytra travel
-     * (ticket 27) will hook into this decision point later; v1 always
-     * walks, and gives up on a target that cannot be reached within
-     * [TRAVEL_TIMEOUT_TICKS] as a failed placement attempt.
+     * Gives up on a target that cannot be reached within
+     * [TRAVEL_TIMEOUT_TICKS] as a failed placement attempt. Elytra
+     * travel (ticket 27) will hook into this same decision point.
      */
     private fun SafeContext.travelToTarget(target: BlockPos) {
         val session = activeSession()
+        travelTowards(target) {
+            session.recordFailure(target)?.let { reason ->
+                safetyStop(reason, target)
+                true
+            } ?: false
+        }
+    }
+
+    /**
+     * Walks towards [target] through the Pathfinding Backend interface
+     * only, issuing the goal once and re-issuing it, throttled, only
+     * when the backend has gone inactive without reaching it. Returns
+     * after [onTimeout] when the travel budget runs out; the callback
+     * returns true when it stopped the run and the caller must not
+     * issue a fresh goal.
+     */
+    private fun SafeContext.travelTowards(target: BlockPos, onTimeout: SafeContext.() -> Boolean) {
         stopBuildTask()
 
         if (travelTarget != target) {
@@ -299,10 +380,7 @@ object AutoPrint : Module(
             travelTicks = 0
             goalIssued = false
             PathfindingBackend.active.cancel(this@AutoPrint)
-            session.recordFailure(target)?.let { reason ->
-                safetyStop(reason, target)
-                return
-            }
+            if (onTimeout()) return
         }
 
         if (!PathfindingBackend.active.isAvailable) return
@@ -320,6 +398,295 @@ object AutoPrint : Module(
             goalIssued = true
             lastGoalIssueTick = tickCount
         }
+    }
+
+    /**
+     * Decides whether a supply fetch is due before building continues.
+     * Returns null while any reachable placement can progress with what
+     * is carried (a break, or a material already held), so local work
+     * always finishes first. Otherwise the layer's materials are counted
+     * against the carried inventory and [SupplyFetchPlanner] decides:
+     * satisfied (travel or building proceeds without fetching), fetch
+     * from the nearest selected container holding the shortfall, or
+     * missing everywhere. A null needed item is a breaking-only target
+     * and never triggers a fetch.
+     */
+    private fun SafeContext.evaluateSupplyFetch(
+        scan: LayerScan,
+        targets: List<BlockPos>
+    ): SupplyFetchDecision<Item>? {
+        val inReach = targets.filter { isInReach(it) }
+        if (inReach.isNotEmpty()) {
+            val localProgress = inReach.any { pos ->
+                val item = neededItemFor(pos, scan.incomplete.getValue(pos))
+                item == null || inventoryCount(item) > 0
+            }
+            if (localProgress) return null
+        } else {
+            // Nothing reachable yet: travel normally, unless even the
+            // nearest placement's material is not carried at all — then
+            // fetching first beats walking to the site empty-handed.
+            // This also keeps the full count and the container snapshot
+            // reads off the per-tick path while travelling.
+            val nearestItem = neededItemFor(targets.first(), scan.incomplete.getValue(targets.first()))
+            if (nearestItem == null || inventoryCount(nearestItem) > 0) return SupplyFetchDecision.Satisfied
+        }
+
+        val neededCounts = linkedMapOf<Item, Int>()
+        for (pos in targets) {
+            val item = neededItemFor(pos, scan.incomplete.getValue(pos)) ?: continue
+            neededCounts[item] = (neededCounts[item] ?: 0) + 1
+        }
+        if (neededCounts.isEmpty()) return SupplyFetchDecision.Satisfied
+
+        val carried = carriedCounts()
+        val needs = neededCounts.map { (item, needed) ->
+            MaterialNeed(item, needed, carried[item] ?: 0)
+        }
+        return SupplyFetchPlanner.plan(needs, supplySnapshots(), player.blockPos)
+    }
+
+    /**
+     * The item placing [target] at [pos] consumes, or null when the
+     * placement is breaking-only (air or empty in the Schematic, or a
+     * block with no pick-up stack). This is the same pick stack
+     * Printer's simulation places from, so what is fetched is exactly
+     * what building would use — never a substitute.
+     */
+    private fun SafeContext.neededItemFor(pos: BlockPos, target: TargetState): Item? {
+        val state = (target as? TargetState.State)?.blockState ?: return null
+        if (state.isEmpty) return null
+        val pick = state.block.getPickStack(world, pos, state, true)
+        if (pick.isEmpty || pick.item == Items.AIR) return null
+        return pick.item
+    }
+
+    private fun SafeContext.carriedCounts(): Map<Item, Int> {
+        val counts = hashMapOf<Item, Int>()
+        for (stack in player.inventory.mainStacks) {
+            if (!stack.isEmpty) counts[stack.item] = (counts[stack.item] ?: 0) + stack.count
+        }
+        return counts
+    }
+
+    private fun SafeContext.inventoryCount(item: Item): Int =
+        player.inventory.mainStacks.sumOf { if (it.item == item) it.count else 0 }
+
+    /**
+     * Snapshots of every selected Supply Container still standing in
+     * this dimension, with their direct contents: the stacks of the
+     * currently accessed container when it is the selected one, else
+     * the saved placed-container stacks Lambda maintains (refreshed
+     * whenever a container is opened). Stacks packed inside shulker
+     * box items are never counted — only direct stacks are supplies.
+     */
+    private fun SafeContext.supplySnapshots(): List<SupplyContainerSnapshot<Item>> {
+        val dimension = world.registryKey.value.toString()
+        val selected = SupplyContainerConfig.existing(dimension) { id ->
+            isSupplyContainerBlock(blockState(id.pos))
+        }
+        if (selected.isEmpty()) return emptyList()
+
+        val savedByPosition = hashMapOf<Pair<Dimension, BlockPos>, List<ItemStack>>()
+        ContainerSerializer.serializedContainers.forEach { placed ->
+            placed.positions.forEach { pos ->
+                savedByPosition.putIfAbsent(placed.dimension to pos, placed.stacks)
+            }
+        }
+
+        return selected.map { id ->
+            val contents = accessedPlacedContainer
+                ?.takeIf { id.pos in it.positions }
+                ?.stacks
+                ?.takeIf { stacks -> stacks.any { !it.isEmpty } }
+                ?: savedByPosition[dimensionOf(id) to id.pos]
+                ?: emptyList()
+            SupplyContainerSnapshot(id, countDirect(contents))
+        }
+    }
+
+    private fun dimensionOf(id: SupplyContainerId): Dimension = when {
+        id.dimension.endsWith("the_nether") -> Dimension.Nether
+        id.dimension.endsWith("the_end") -> Dimension.End
+        id.dimension.endsWith("overworld") -> Dimension.Overworld
+        else -> Dimension.Unknown
+    }
+
+    private fun countDirect(stacks: List<ItemStack>): Map<Item, Int> {
+        val counts = hashMapOf<Item, Int>()
+        for (stack in stacks) {
+            if (!stack.isEmpty) counts[stack.item] = (counts[stack.item] ?: 0) + stack.count
+        }
+        return counts
+    }
+
+    /**
+     * Begins a fetch episode: building stops, the global outbound total
+     * is marked so the episode's travel and container packets can be
+     * attributed to this module's Packet Budget reporting when it ends,
+     * and the walk to the container starts through the Pathfinding
+     * Backend interface (see [handleFetchTick]).
+     */
+    private fun SafeContext.startFetch(plan: SupplyFetchDecision.Fetch<Item>) {
+        stopBuildTask()
+        PathfindingBackend.active.cancel(this@AutoPrint)
+        travelTarget = null
+        travelTicks = 0
+        goalIssued = false
+
+        fetchPlan = plan
+        fetchPhase = FetchPhase.TRAVEL
+        fetchTask = null
+        fetchItemCountBefore = inventoryCount(plan.item)
+        fetchPacketStartTotal =
+            OutboundPacketCounter.shared.snapshot(OutboundPacketCounter.GLOBAL_MODULE).totalCount
+
+        val pos = plan.container.id.pos
+        info("Auto Print: fetching ${plan.quantity} x ${plan.item.name.string} from the Supply Container at (${pos.x}, ${pos.y}, ${pos.z})")
+    }
+
+    /**
+     * One tick of the fetch episode. Travel uses the Pathfinding Backend
+     * interface only and walks (elytra mode is ticket 27); arriving in
+     * reach opens the container in place — placed shulker boxes open
+     * like any placed container, with no unpacking step — and the
+     * withdraw moves exactly the planned quantity through the existing
+     * container transfer task. Failure to reach or open the container
+     * is a clean safety stop; nothing substitutes for the material.
+     */
+    private fun SafeContext.handleFetchTick() {
+        val plan = fetchPlan ?: return
+        val containerPos = plan.container.id.pos
+
+        when (fetchPhase) {
+            FetchPhase.TRAVEL -> {
+                if (isInReach(containerPos)) {
+                    PathfindingBackend.active.cancel(this@AutoPrint)
+                    travelTarget = null
+                    travelTicks = 0
+                    goalIssued = false
+                    fetchPhase = FetchPhase.OPENING
+                } else {
+                    travelTowards(containerPos) {
+                        activeSession().onSupplyContainerUnreachable()?.let { reason ->
+                            safetyStop(reason, containerPos)
+                            true
+                        } ?: false
+                    }
+                }
+            }
+
+            FetchPhase.OPENING -> {
+                val task = fetchTask ?: startOpenFetchTask(containerPos).also { fetchTask = it }
+                when (task.state) {
+                    Task.State.Completed -> {
+                        fetchTask = null
+                        fetchPhase = FetchPhase.WITHDRAWING
+                    }
+
+                    Task.State.Failed, Task.State.Cancelled -> {
+                        activeSession().onSupplyContainerUnreachable()?.let { reason ->
+                            safetyStop(reason, containerPos)
+                        }
+                    }
+
+                    else -> Unit
+                }
+            }
+
+            FetchPhase.WITHDRAWING -> {
+                val task = fetchTask ?: startWithdrawFetchTask(plan)?.also { fetchTask = it } ?: return
+                when (task.state) {
+                    Task.State.Completed -> finishFetch(plan)
+                    Task.State.Failed, Task.State.Cancelled -> {
+                        // A partial withdraw still counts: the next
+                        // evaluation fetches the remainder, or stops
+                        // cleanly if it is nowhere to be had.
+                        if (inventoryCount(plan.item) > fetchItemCountBefore) finishFetch(plan)
+                        else {
+                            activeSession().onSupplyContainerUnreachable()?.let { reason ->
+                                safetyStop(reason, containerPos)
+                            }
+                        }
+                    }
+
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    private fun SafeContext.startOpenFetchTask(pos: BlockPos): Task<*> =
+        withSafeAutomated { openContainer(pos).start() }
+
+    /**
+     * Withdraws the planned quantity from the opened container into the
+     * carried inventory. Refuses, with a clean stop, when there is
+     * nowhere to put the items instead of letting a transfer replace
+     * what the player is carrying. The selection matches direct stacks
+     * only, so contents packed inside shulker box items are never
+     * withdrawn — a shulker box item moves only when it is itself the
+     * planned material.
+     */
+    private fun SafeContext.startWithdrawFetchTask(plan: SupplyFetchDecision.Fetch<Item>): Task<*>? {
+        if (!hasSpaceFor(plan.item)) {
+            activeSession().onInventoryFull()?.let { reason ->
+                safetyStop(reason, materialName = plan.item.name.string)
+            }
+            return null
+        }
+        return withSafeAutomated {
+            plan.item.select(plan.quantity)
+                .transfer(
+                    fromSelection = ContainerSelection.ACCESSED,
+                    toSelection = ContainerSelection.HOTBAR_AND_INVENTORY
+                )
+                .start()
+        }
+    }
+
+    private fun SafeContext.hasSpaceFor(item: Item): Boolean =
+        player.inventory.mainStacks.any { stack ->
+            stack.isEmpty || (stack.item == item && stack.count < item.maxCount)
+        }
+
+    /** The fetch delivered items: close the container and resume building. */
+    private fun SafeContext.finishFetch(plan: SupplyFetchDecision.Fetch<Item>) {
+        val gained = (inventoryCount(plan.item) - fetchItemCountBefore).coerceAtLeast(0)
+        stopFetching()
+        info("Auto Print: fetched $gained x ${plan.item.name.string}; resuming building")
+    }
+
+    /**
+     * Ends the fetch episode without a stop reason: cancels its task,
+     * closes the container screen if the episode opened one, and
+     * attributes the episode's outbound packets (travel plus container
+     * clicks, counted globally as they were emitted) to this module's
+     * Packet Budget bucket — unless a measurement for this module is
+     * already active and counted them per packet, which would double
+     * count. Idempotent: the plain-stop paths call it whether or not a
+     * fetch was running.
+     */
+    private fun SafeContext.stopFetching() {
+        val wasFetching = fetchPlan != null
+        fetchTask?.cancel()
+        fetchTask = null
+        attributeFetchPackets()
+        fetchPhase = FetchPhase.TRAVEL
+        if (wasFetching && player.currentScreenHandler.syncId != 0) {
+            player.closeHandledScreen()
+        }
+    }
+
+    private fun attributeFetchPackets() {
+        if (fetchPlan == null) return
+        val counter = OutboundPacketCounter.shared
+        if (counter.activeModule != name) {
+            val delta = (counter.snapshot(OutboundPacketCounter.GLOBAL_MODULE).totalCount - fetchPacketStartTotal)
+                .coerceAtLeast(0)
+            repeat(delta.toInt()) { counter.record(name) }
+        }
+        fetchPlan = null
     }
 
     /**
@@ -399,15 +766,30 @@ object AutoPrint : Module(
      * disable the module. Nothing resumes on its own — the player
      * re-enables Auto Print manually to continue.
      */
-    private fun SafeContext.safetyStop(reason: AutoPrintStopReason, pos: BlockPos? = null) {
+    private fun SafeContext.safetyStop(
+        reason: AutoPrintStopReason,
+        pos: BlockPos? = null,
+        materialName: String? = null
+    ) {
         stopBuildTask()
+        stopFetching()
         PathfindingBackend.active.cancel(this@AutoPrint)
         resetTracking()
 
-        val detail = if (pos != null && reason == AutoPrintStopReason.PLACEMENT_RETRIES_EXHAUSTED) {
-            " at (${pos.x}, ${pos.y}, ${pos.z}) after ${activeSession().failuresFor(pos)} failed attempts"
-        } else {
-            ""
+        val detail = when {
+            pos != null && reason == AutoPrintStopReason.PLACEMENT_RETRIES_EXHAUSTED ->
+                " at (${pos.x}, ${pos.y}, ${pos.z}) after ${activeSession().failuresFor(pos)} failed attempts"
+
+            reason == AutoPrintStopReason.MATERIAL_NOT_FOUND && materialName != null ->
+                ": $materialName"
+
+            reason == AutoPrintStopReason.INVENTORY_FULL && materialName != null ->
+                ": $materialName"
+
+            pos != null && reason == AutoPrintStopReason.SUPPLY_CONTAINER_UNREACHABLE ->
+                " at (${pos.x}, ${pos.y}, ${pos.z})"
+
+            else -> ""
         }
         logError("Auto Print stopped: ${reason.description}$detail. Re-enable Auto Print to resume manually.")
         disable()
