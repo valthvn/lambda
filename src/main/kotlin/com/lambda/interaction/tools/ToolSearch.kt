@@ -101,6 +101,50 @@ object ToolSearch {
 		candidate != null && !candidate.inHotbar
 
 	/**
+	 * Whether the main-inventory [candidate] beats the hotbar [baseline]
+	 * under the shared ranking, which is the Deep Swap staging condition:
+	 * harvest capability and silk-touch constraints first (including
+	 * blocks that forbid silk touch and blocks that require it), then
+	 * speed including efficiency. At equal quality the hotbar baseline
+	 * wins, so a Deep Swap click is only ever spent on a strictly better
+	 * tool. With no hotbar baseline at all, any eligible main-inventory
+	 * candidate beats it.
+	 */
+	fun beatsHotbarBaseline(candidate: ToolCandidate, baseline: ToolCandidate?): Boolean {
+		if (candidate.inHotbar) return false
+		if (baseline == null) return true
+		return compare(candidate, baseline) < 0
+	}
+
+	/**
+	 * Chooses the hotbar slot a Deep Swap candidate is staged into, in
+	 * precedence order: the designated staging slot, then the caller's
+	 * preferred slot (its cheap-tool scan pick), then an automatically
+	 * chosen empty slot farthest from the selected slot, then the
+	 * weakest existing stack. The client-selected slot is skipped while
+	 * any alternative exists, because staging into it would visibly put
+	 * the tool in the player's hand.
+	 */
+	fun chooseStagingSlot(
+		slots: List<HotbarSlotState>,
+		selectedSlot: Int,
+		designatedSlot: Int? = null,
+		preferredSlot: Int? = null
+	): Int? {
+		val usable = slots.filter { it.slotIndex in 0..8 }
+		if (usable.isEmpty()) return null
+		val indices = usable.mapTo(HashSet()) { it.slotIndex }
+
+		if (designatedSlot != null && designatedSlot in indices && designatedSlot != selectedSlot) {
+			return designatedSlot
+		}
+		if (preferredSlot != null && preferredSlot in indices && preferredSlot != selectedSlot) {
+			return preferredSlot
+		}
+		return chooseTransferTarget(slots, selectedSlot)
+	}
+
+	/**
 	 * Chooses the hotbar slot a main-inventory candidate is swapped into:
 	 * an empty slot farthest from the selected slot first, then the weakest
 	 * existing tool (non-tool stacks count as weakest), avoiding the

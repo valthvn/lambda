@@ -47,8 +47,9 @@ import net.minecraft.util.math.BlockPos
  * the candidate's home slot and the click stays inside the existing
  * packet-limit handling. Once the tool is in the hotbar, the shared
  * Hidden Swap arbitration in the hotbar manager holds it as the
- * server-held slot. Restoring the displaced stack afterwards is Deep
- * Swap staging, a separate later ticket.
+ * server-held slot. Deep Swap staging (settle-gated clicks, bounded
+ * sessions, restoring the displaced stack afterwards) lives in
+ * [PlayerDeepSwap]; this service only ranks and finds candidates.
  */
 object PlayerToolSearch {
 
@@ -131,6 +132,41 @@ object PlayerToolSearch {
 
 		val best = ToolSearch.findBest(candidates.map { it.candidate }) ?: return null
 		return candidates.first { it.candidate.slotIndex == best.slotIndex }
+	}
+
+	/**
+	 * The best eligible hotbar tool for [state] at [pos] — the baseline a
+	 * main-inventory candidate must beat before Deep Swap staging spends
+	 * a click on it — or null when no hotbar stack is eligible.
+	 */
+	context(automatedSafeContext: AutomatedSafeContext)
+	fun hotbarBaseline(state: BlockState, pos: BlockPos): ToolChoice? {
+		val stacks = automatedSafeContext.player.inventory.mainStacks
+		val efficientToolAvailable = automatedSafeContext.breakConfig.efficientOnly && hasEfficientTool(state)
+
+		val candidates = (0..8).mapNotNull { slotIndex ->
+			val stack = stacks.getOrNull(slotIndex) ?: return@mapNotNull null
+			if (isEligible(stack, state, pos, efficientToolAvailable)) {
+				ToolChoice(stack, candidateFor(stack, slotIndex, state, pos))
+			} else null
+		}
+
+		val best = ToolSearch.findBest(candidates.map { it.candidate }) ?: return null
+		return candidates.first { it.candidate.slotIndex == best.slotIndex }
+	}
+
+	/**
+	 * The caller's preferred staging slot from a cheap-tool scan of the
+	 * hotbar: the weakest eligible tool slot (the cheapest tool to
+	 * displace), excluding the client-selected slot. Null when the
+	 * hotbar holds no eligible tool at all.
+	 */
+	context(automatedSafeContext: AutomatedSafeContext)
+	fun preferredStagingSlot(state: BlockState, pos: BlockPos, selectedSlot: Int): Int? {
+		val candidates = hotbarSlotStates(state, pos)
+			.mapNotNull { it.candidate }
+			.filter { it.slotIndex != selectedSlot }
+		return ToolSearch.ranked(candidates).lastOrNull()?.slotIndex
 	}
 
 	/** The current hotbar contents as transfer-target states for [state] at [pos]. */
