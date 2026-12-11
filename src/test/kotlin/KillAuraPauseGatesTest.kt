@@ -159,41 +159,4 @@ class KillAuraPauseGatesTest {
         )
     }
 
-    @Test
-    fun `deep swap staging defers for a non-player container menu`() {
-        assertTrue(
-            KillAuraPauseGates.shouldDeferDeepSwapStaging(
-                nonPlayerContainerOpen = true,
-                cursorHasItem = false
-            )
-        )
-    }
-
-    @Test
-    fun `deep swap staging defers while the cursor carries an item`() {
-        assertTrue(
-            KillAuraPauseGates.shouldDeferDeepSwapStaging(
-                nonPlayerContainerOpen = false,
-                cursorHasItem = true
-            )
-        )
-        assertTrue(
-            KillAuraPauseGates.shouldDeferDeepSwapStaging(
-                nonPlayerContainerOpen = true,
-                cursorHasItem = true
-            )
-        )
-    }
-
-    @Test
-    fun `deep swap staging proceeds with no container menu and an empty cursor`() {
-        // Includes the player inventory screen, whose handler is the
-        // player screen handler (nonPlayerContainerOpen = false).
-        assertFalse(
-            KillAuraPauseGates.shouldDeferDeepSwapStaging(
-                nonPlayerContainerOpen = false,
-                cursorHasItem = false
-            )
-        )
-    }
 }

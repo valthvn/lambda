@@ -39,8 +39,7 @@ import com.lambda.interaction.construction.simulation.result.Dependent
 import com.lambda.interaction.construction.simulation.result.results.InteractResult
 import com.lambda.interaction.construction.simulation.sim
 import com.lambda.interaction.construction.verify.TargetState
-import com.lambda.interaction.container.containers.HotbarContainer
-import com.lambda.interaction.container.selection.select
+import com.lambda.interaction.container.selection.ContainerSelection
 import com.lambda.interaction.container.selection.stackSelection
 import com.lambda.interaction.handler.handlers.ContainerHandler.findStack
 import com.lambda.interaction.manager.ManagerUtils.isPosBlocked
@@ -106,7 +105,7 @@ object Scaffold : Module(
 					}
 				}
 			val stack = player.mainHandStack.takeIf { selection.matches(it) }
-				?: findStack(selection, HotbarContainer.select(), sorted = false)
+				?: findStack(selection, ContainerSelection.HOTBAR_AND_INVENTORY, sorted = false)
 				?: return@listen
 			val state = stack.item.block.defaultState
 			val height = state.getCollisionShape(world, player.blockPos).getMax(Direction.Axis.Y)
