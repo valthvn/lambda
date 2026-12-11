@@ -46,6 +46,7 @@ import com.lambda.util.player.MovementUtils.inputFlyDirection
 import net.minecraft.item.ItemStack
 import net.minecraft.item.Items
 import net.minecraft.network.packet.c2s.play.PlayerMoveC2SPacket
+import net.minecraft.util.math.Vec3d
 
 class GrimControlElytraFly(
 	override val c: Config
@@ -72,11 +73,28 @@ class GrimControlElytraFly(
 	var moving = false
 	private val stillTickTimer = TickTimer()
 
+	/**
+	 * Automated steering point, set by an owning automation (Auto Print
+	 * travel): while non-null, GrimControl steers toward this point
+	 * instead of the player's movement input and counts as still once
+	 * within [AUTOPILOT_HOVER_RADIUS] of it, reusing the same precise
+	 * stationary-hover behaviour as manual stillness. Null hands control
+	 * back to the player's input, exactly as before.
+	 */
+	var autopilotTarget: Vec3d? = null
+
 	init {
 		listen<TickEvent.Pre>({ 1 }) {
 			if (!player.isGliding) return@listen
 
-			val vec = inputFlyDirection(upAngle, downAngle)
+			val autopilot = autopilotTarget
+			val vec = if (autopilot != null) {
+				val toTarget = autopilot.subtract(player.pos)
+				if (toTarget.lengthSquared() <= AUTOPILOT_HOVER_RADIUS * AUTOPILOT_HOVER_RADIUS) Vec3d.ZERO
+				else toTarget.normalize()
+			} else {
+				inputFlyDirection(upAngle, downAngle)
+			}
 
 			val prevStill = still
 			still = vec.lengthSquared() < 1e-4 || Freecam.isEnabled
@@ -148,4 +166,9 @@ class GrimControlElytraFly(
 	}
 
 	override fun pausingMovement() = still
+
+	private companion object {
+		/** Autopilot arrival radius; matches Auto Print's hover radius. */
+		const val AUTOPILOT_HOVER_RADIUS = 1.5
+	}
 }

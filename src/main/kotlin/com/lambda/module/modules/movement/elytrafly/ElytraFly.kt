@@ -64,7 +64,9 @@ object ElytraFly : Module(
     description = "Modifies elytra functionality to allow for more control",
     tag = ModuleTag.MOVEMENT,
 ) {
-    @JvmStatic val mode by enumSetting("Fly Mode", FlyMode.Bounce)
+    // var so an owning automation (Auto Print travel) can switch to
+    // GrimControl for its flight and restore the player's mode after.
+    @JvmStatic var mode by enumSetting("Fly Mode", FlyMode.Bounce)
         .onValueChange { from, to ->
             from.elytraFly.onDisableListeners.forEach { it() }
             to.elytraFly.onEnableListeners.forEach { it() }

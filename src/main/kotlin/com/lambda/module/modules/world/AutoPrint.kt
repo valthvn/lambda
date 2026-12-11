@@ -36,8 +36,10 @@ import com.lambda.interaction.container.selection.select
 import com.lambda.interaction.construction.blueprint.TickingBlueprint.Companion.tickingBlueprint
 import com.lambda.interaction.construction.verify.TargetState
 import com.lambda.interaction.handler.handlers.ContainerHandler.accessedPlacedContainer
+import com.lambda.interaction.handler.handlers.GlideHandler
 import com.lambda.module.Module
 import com.lambda.module.ModuleTag
+import com.lambda.module.modules.movement.elytrafly.ElytraFly
 import com.lambda.network.OutboundPacketCounter
 import com.lambda.pathfinding.PathfindingBackend
 import com.lambda.task.Task
@@ -56,6 +58,9 @@ import com.lambda.util.EntityUtils.getClosestPointTo
 import com.lambda.util.PlayerBuildLayerUtils.inSchematic
 import com.lambda.util.math.distSq
 import com.lambda.util.math.setAlpha
+import com.lambda.util.player.PlayerUtils.canGlideWithChestPiece
+import com.lambda.util.player.PlayerUtils.canStartGliding
+import com.lambda.util.player.PlayerUtils.hasFirework
 import com.lambda.util.world.Dimension
 import com.lambda.util.world.raycast.RayCastUtils.blockResult
 import fi.dy.masa.litematica.data.DataManager
@@ -71,6 +76,8 @@ import net.minecraft.item.ItemStack
 import net.minecraft.item.Items
 import net.minecraft.util.math.BlockPos
 import net.minecraft.util.math.Box
+import net.minecraft.util.math.Vec3d
+import net.minecraft.world.LightType
 import org.lwjgl.glfw.GLFW
 
 /**
@@ -105,9 +112,23 @@ import org.lwjgl.glfw.GLFW
  * re-enabling the module. Container contents are the direct stacks
  * Lambda already knows (the saved placed containers, refreshed every
  * time one is opened). Fetch travel and container clicks are counted
- * in this module's Packet Budget reporting. Elytra travel mode,
- * including fetching fireworks for it, is ticket 27 and hooks into the
- * same fetch decision; this ticket always walks.
+ * in this module's Packet Budget reporting.
+ *
+ * Travel mode is decided per destination by [AutoPrintTravelPlanner]
+ * (ticket 27): GrimControl elytra flight from the existing ElytraFly
+ * machinery, ending in a precise stationary hover at the placement, is
+ * preferred when the destination is open-air reachable and fireworks
+ * are available from inventory plus selected Supply Containers. Running
+ * out of fireworks mid-build replenishes them through the same fetch
+ * loop and flight resumes afterwards when conditions hold again. Supply
+ * fetching by air always lands beside the container and holds still
+ * before opening it — no container is ever opened while gliding.
+ * Underground, enclosed, firework-less, or timed-out elytra travel
+ * falls back to walking through the Pathfinding Backend automatically,
+ * and every mode decision and fallback is logged in chat. Elytra travel
+ * packets are attributed to this module's Packet Budget reporting like
+ * fetch packets. This ticket claims no backend elytra reach (ADR-0001):
+ * flight is GrimControl steering, and the backend is walked only.
  */
 @Suppress("unused")
 object AutoPrint : Module(
@@ -135,8 +156,16 @@ object AutoPrint : Module(
         "Supply Container Selection", false,
         "While on, left-clicking a world chest or shulker box toggles it as a Supply Container for Auto Print. The click never opens or breaks the block. Clicking again deselects it. The selection is remembered between sessions and highlighted while Auto Print is enabled."
     )
+    private val elytraTravel by boolSetting(
+        "Elytra Travel", true,
+        "Fly between placements with ElytraFly's GrimControl mode (precise stationary hover) when the destination is open-air reachable and fireworks are available in inventory or selected Supply Containers. Auto Print lands before opening any container and falls back to walking automatically when elytra conditions are unmet or elytra travel fails; every mode decision is logged."
+    )
 
     private const val TRAVEL_TIMEOUT_TICKS = 1200
+    private const val ELYTRA_TRAVEL_TIMEOUT_TICKS = 600
+    private const val TAKEOFF_TIMEOUT_TICKS = 100
+    private const val LANDING_TIMEOUT_TICKS = 600
+    private const val FIREWORKS_FETCH_QUANTITY = 16
     private const val REISSUE_GOAL_INTERVAL_TICKS = 20
 
     private var buildTask: Task<*>? = null
@@ -161,10 +190,30 @@ object AutoPrint : Module(
     private var fetchItemCountBefore = 0
     private var fetchPacketStartTotal = 0L
 
+    private val elytraFailedTargets = mutableSetOf<BlockPos>()
+    private var elytraTravelTarget: BlockPos? = null
+    private var elytraTravelTicks = 0
+    private var takeoffTicks = 0
+    private var takeoffJumped = false
+    private var elytraOwnedModule = false
+    private var elytraModeChanged = false
+    private var elytraPreviousMode: ElytraFly.FlyMode? = null
+    private var travelPacketStartTotal = 0L
+    private var travelPacketAttributionActive = false
+    private var lastTravelDecisionLog: String? = null
+
+    private var pendingLanding: LandingResume? = null
+    private var pendingLandingTicks = 0
+
     private var completionNotified = false
 
     private enum class FetchPhase {
         TRAVEL, OPENING, WITHDRAWING
+    }
+
+    /** What runs once a landing beside a container or on the way completes. */
+    private enum class LandingResume {
+        OPEN_FETCH_CONTAINER, WALK_TO_PLACEMENT, WALK_TO_CONTAINER
     }
 
     private val litematicaAvailable by lazy {
@@ -234,6 +283,14 @@ object AutoPrint : Module(
             }
             completionNotified = false
 
+            // A landing in progress owns the tick until the player is
+            // down and still: nothing opens a container or starts
+            // walking while gliding.
+            if (pendingLanding != null) {
+                handleLandingTick()
+                return@listen
+            }
+
             // A fetch in progress owns the tick until it completes or
             // stops the run: travel to the container, open it, withdraw,
             // then normal building (including travelling back) resumes.
@@ -271,6 +328,13 @@ object AutoPrint : Module(
                 travelTarget = null
                 travelTicks = 0
                 goalIssued = false
+            }
+
+            // Elytra travel ends in a stationary GrimControl hover at
+            // the placement point while the build task works in reach.
+            if (elytraTravelTarget != null) {
+                ElytraFly.grimControlMode.autopilotTarget =
+                    AutoPrintTravelPlanner.hoverPoint(target)
             }
 
             ensureBuildTask()
@@ -342,18 +406,350 @@ object AutoPrint : Module(
         state.block is ChestBlock || state.block is ShulkerBoxBlock
 
     /**
-     * Travels to [target] through the Pathfinding Backend interface only.
-     * Gives up on a target that cannot be reached within
-     * [TRAVEL_TIMEOUT_TICKS] as a failed placement attempt. Elytra
-     * travel (ticket 27) will hook into this same decision point.
+     * Travels to [target], choosing the mode through
+     * [AutoPrintTravelPlanner]: GrimControl elytra flight ending in a
+     * stationary hover when the destination is open-air reachable and
+     * fireworks are available, walking through the Pathfinding Backend
+     * otherwise. Running out of carried fireworks first replenishes
+     * them through the ticket 26 fetch loop; elytra travel that times
+     * out for this target blacklists it, lands, and walks — every
+     * decision and fallback is logged exactly once per target and
+     * reason. Walking gives up on a target that cannot be reached
+     * within [TRAVEL_TIMEOUT_TICKS] as a failed placement attempt.
      */
     private fun SafeContext.travelToTarget(target: BlockPos) {
+        when (val decision = decideTravel(target)) {
+            is WalkTravel -> {
+                logTravelDecisionOnce(
+                    "walk:$target:${decision.reason}",
+                    "Auto Print: walking to (${target.x}, ${target.y}, ${target.z}) — ${decision.reason.description}"
+                )
+                if (elytraEngaged()) {
+                    // Baritone cannot walk a gliding player: land first.
+                    beginLanding(
+                        LandingResume.WALK_TO_PLACEMENT,
+                        landingVec(target),
+                        landingToWalkPlacementMessage(target)
+                    )
+                } else {
+                    walkToPlacement(target)
+                }
+            }
+
+            is ElytraTravel -> {
+                if (!fireworksCarriedOrBoosting()) {
+                    if (startFireworksFetch()) return
+                    // No container holds fireworks either: walk this
+                    // target instead of flying on empty.
+                    logTravelDecisionOnce(
+                        "walk:$target:${WalkFallbackReason.NO_FIREWORKS}",
+                        "Auto Print: walking to (${target.x}, ${target.y}, ${target.z}) — ${WalkFallbackReason.NO_FIREWORKS.description}"
+                    )
+                    walkToPlacement(target)
+                    return
+                }
+                logTravelDecisionOnce(
+                    "elytra:$target",
+                    "Auto Print: elytra travel to (${target.x}, ${target.y}, ${target.z}) — open-air destination, fireworks available"
+                )
+                elytraTravelTowards(target, AutoPrintTravelPlanner.hoverPoint(target)) {
+                    elytraFailedTargets += target
+                    info("Auto Print: elytra travel to (${target.x}, ${target.y}, ${target.z}) timed out; falling back to walking")
+                    beginLanding(
+                        LandingResume.WALK_TO_PLACEMENT,
+                        landingVec(target),
+                        landingToWalkPlacementMessage(target)
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Walks to [target] through the Pathfinding Backend, counting a
+     * travel timeout as one failed placement attempt.
+     */
+    private fun SafeContext.walkToPlacement(target: BlockPos) {
         val session = activeSession()
         travelTowards(target) {
             session.recordFailure(target)?.let { reason ->
                 safetyStop(reason, target)
                 true
             } ?: false
+        }
+    }
+
+    /** The travel decision for [target] under current world and gear facts. */
+    private fun SafeContext.decideTravel(target: BlockPos): TravelDecision =
+        AutoPrintTravelPlanner.decide(
+            elytraTravelEnabled = elytraTravel,
+            openAir = isOpenAir(target) && isOpenAir(player.blockPos),
+            canGlide = canGlideNow(),
+            fireworks = fireworkAvailability(),
+            target = target,
+            elytraFailedTargets = elytraFailedTargets
+        )
+
+    /**
+     * Whether the destination column and the player's own column are
+     * open to the sky: sky light reaches the feet and no opaque block
+     * roofs the column within the clearance height. Underground and
+     * enclosed destinations are never open-air.
+     */
+    private fun SafeContext.isOpenAir(pos: BlockPos): Boolean {
+        if (world.getLightLevel(LightType.SKY, pos) <= 0) return false
+        for (y in pos.y + 1..pos.y + AutoPrintTravelPlanner.OPEN_AIR_CLEARANCE_BLOCKS) {
+            if (blockState(BlockPos(pos.x, y, pos.z)).isOpaque) return false
+        }
+        return true
+    }
+
+    /**
+     * Whether flight can start or continue now: an elytra is worn or
+     * carried (GlideHandler's swap machinery applies on takeoff when
+     * AutoElytraSwap is on) and ElytraFly is not in its fake-fly
+     * chestplate-swap mode, which cannot fly for real.
+     */
+    private fun SafeContext.canGlideNow(): Boolean =
+        !ElytraFly.fakeFly &&
+            (player.canGlideWithChestPiece() || inventoryCount(Items.ELYTRA) > 0)
+
+    /** Fireworks carried now plus those in the selected Supply Containers. */
+    private fun SafeContext.fireworkAvailability(): FireworkAvailability {
+        val inContainers = supplySnapshots().sumOf { it.contents[Items.FIREWORK_ROCKET] ?: 0 }
+        return FireworkAvailability(inventoryCount(Items.FIREWORK_ROCKET), inContainers)
+    }
+
+    /** Carried fireworks remain, or a launched firework is still boosting. */
+    private fun SafeContext.fireworksCarriedOrBoosting(): Boolean =
+        inventoryCount(Items.FIREWORK_ROCKET) > 0 || player.hasFirework
+
+    /**
+     * Replenishes fireworks through the ordinary supply fetch loop:
+     * plans a fireworks fetch against the selected containers and, when
+     * one holds them, starts that fetch episode. Returns false when no
+     * selected container holds fireworks. Flight resumes on its own
+     * afterwards: the next travel decision sees carried fireworks and
+     * the elytra conditions holding again.
+     */
+    private fun SafeContext.startFireworksFetch(): Boolean {
+        val plan = SupplyFetchPlanner.plan(
+            needs = listOf(
+                MaterialNeed(
+                    Items.FIREWORK_ROCKET,
+                    FIREWORKS_FETCH_QUANTITY,
+                    inventoryCount(Items.FIREWORK_ROCKET)
+                )
+            ),
+            containers = supplySnapshots(),
+            playerPos = player.blockPos
+        )
+        if (plan !is SupplyFetchDecision.Fetch) return false
+        info("Auto Print: out of carried fireworks; fetching more before flying on")
+        startFetch(plan)
+        return true
+    }
+
+    /**
+     * Flies toward [aim] for [target] with GrimControl steering: arms
+     * ElytraFly if Auto Print does not already own it, takes off when
+     * not gliding yet, and counts ticks against the elytra travel
+     * timeout. [onFailure] runs once when takeoff or travel times out;
+     * the caller turns that into the walking fallback.
+     */
+    private fun SafeContext.elytraTravelTowards(
+        target: BlockPos,
+        aim: Vec3d,
+        onFailure: () -> Unit
+    ) {
+        stopBuildTask()
+
+        if (elytraTravelTarget != target) {
+            elytraTravelTarget = target
+            elytraTravelTicks = 0
+            takeoffTicks = 0
+            takeoffJumped = false
+        }
+
+        armElytraFly()
+
+        if (!player.isGliding) {
+            takeoffTicks++
+            if (takeoffTicks >= TAKEOFF_TIMEOUT_TICKS) {
+                elytraTravelTarget = null
+                elytraTravelTicks = 0
+                takeoffTicks = 0
+                onFailure()
+                return
+            }
+            if (player.isOnGround) {
+                if (!takeoffJumped) {
+                    player.jump()
+                    takeoffJumped = true
+                }
+            } else if (player.canStartGliding) {
+                GlideHandler.onGlide()
+                takeoffJumped = false
+            }
+            return
+        }
+
+        takeoffTicks = 0
+        takeoffJumped = false
+        ElytraFly.grimControlMode.autopilotTarget = aim
+        elytraTravelTicks++
+        if (elytraTravelTicks >= ELYTRA_TRAVEL_TIMEOUT_TICKS) {
+            elytraTravelTarget = null
+            elytraTravelTicks = 0
+            onFailure()
+        }
+    }
+
+    /**
+     * Arms ElytraFly in GrimControl mode for Auto Print flight,
+     * remembering the module and mode the player had before so
+     * [disarmElytra] can restore both. Idempotent while armed by us.
+     * Marks the outbound packet total so the flight's movement and
+     * firework packets can be attributed to this module's Packet Budget
+     * reporting when it disarms, unless a fetch episode already owns
+     * the attribution span.
+     */
+    private fun armElytraFly() {
+        if (!travelPacketAttributionActive && fetchPlan == null) {
+            travelPacketStartTotal =
+                OutboundPacketCounter.shared.snapshot(OutboundPacketCounter.GLOBAL_MODULE).totalCount
+            travelPacketAttributionActive = true
+        }
+        if (ElytraFly.mode != ElytraFly.FlyMode.GrimControl) {
+            if (!elytraModeChanged) {
+                elytraPreviousMode = ElytraFly.mode
+                elytraModeChanged = true
+            }
+            ElytraFly.mode = ElytraFly.FlyMode.GrimControl
+        }
+        if (ElytraFly.isDisabled) {
+            ElytraFly.enable()
+            elytraOwnedModule = true
+        }
+    }
+
+    /**
+     * Hands ElytraFly back: clears the autopilot target, restores the
+     * mode and enabled state the player had before Auto Print armed it
+     * (only what Auto Print changed), and attributes the flight's
+     * packets. Safe to call when nothing is armed.
+     */
+    private fun disarmElytra() {
+        ElytraFly.grimControlMode.autopilotTarget = null
+        if (elytraModeChanged) {
+            elytraPreviousMode?.let { ElytraFly.mode = it }
+            elytraModeChanged = false
+            elytraPreviousMode = null
+        }
+        if (elytraOwnedModule) {
+            ElytraFly.disable()
+            elytraOwnedModule = false
+        }
+        attributeTravelPackets()
+        elytraTravelTarget = null
+        elytraTravelTicks = 0
+        takeoffTicks = 0
+        takeoffJumped = false
+    }
+
+    private fun elytraEngaged(): Boolean =
+        elytraTravelTarget != null || ElytraFly.grimControlMode.autopilotTarget != null
+
+    /**
+     * Closes the travel packet span: attributes the outbound packets
+     * emitted since arming (movement, firework use, takeoff) to this
+     * module's Packet Budget bucket, unless a fetch episode owns the
+     * span or a measurement for this module already counted them.
+     */
+    private fun attributeTravelPackets() {
+        if (!travelPacketAttributionActive) return
+        travelPacketAttributionActive = false
+        if (fetchPlan != null) return
+        val counter = OutboundPacketCounter.shared
+        if (counter.activeModule != name) {
+            val delta = (counter.snapshot(OutboundPacketCounter.GLOBAL_MODULE).totalCount - travelPacketStartTotal)
+                .coerceAtLeast(0)
+            repeat(delta.toInt()) { counter.record(name) }
+        }
+    }
+
+    /** Logs [message] once per decision [key]; resets with the session. */
+    private fun logTravelDecisionOnce(key: String, message: String) {
+        if (lastTravelDecisionLog == key) return
+        lastTravelDecisionLog = key
+        info(message)
+    }
+
+    /** The ground point beside [pos] Auto Print lands on, as a flight aim. */
+    private fun SafeContext.landingVec(pos: BlockPos): Vec3d {
+        val spot = AutoPrintTravelPlanner.landingPoint(pos, player.blockPos)
+        return Vec3d(spot.x + 0.5, spot.y + 1.0, spot.z + 0.5)
+    }
+
+    private fun landingToOpenMessage(containerPos: BlockPos) =
+        "Auto Print: landing beside the Supply Container at (${containerPos.x}, ${containerPos.y}, ${containerPos.z}) to open it still — never while gliding"
+
+    private fun landingToWalkContainerMessage(containerPos: BlockPos) =
+        "Auto Print: landing before walking to the Supply Container at (${containerPos.x}, ${containerPos.y}, ${containerPos.z})"
+
+    private fun landingToWalkPlacementMessage(target: BlockPos) =
+        "Auto Print: landing before walking to (${target.x}, ${target.y}, ${target.z})"
+
+    /**
+     * Begins a landing: GrimControl steers to [spot] until the player
+     * is down and still, then [handleLandingTick] runs [resume]. The
+     * player is never walking or opening a container before that.
+     */
+    private fun SafeContext.beginLanding(resume: LandingResume, spot: Vec3d, logMessage: String) {
+        pendingLanding = resume
+        pendingLandingTicks = 0
+        ElytraFly.grimControlMode.autopilotTarget = spot
+        info(logMessage)
+    }
+
+    /**
+     * One tick of a landing. Touchdown (on the ground, no longer
+     * gliding) disarms flight and hand control back: to the fetch
+     * opening phase, or to the next tick's ordinary decisions, which
+     * walk because the elytra destination is blacklisted or conditions
+     * no longer hold. A landing that never touches down within the
+     * timeout proceeds the same way, except that opening a container
+     * still refuses while gliding and stops the run instead.
+     */
+    private fun SafeContext.handleLandingTick() {
+        val resume = pendingLanding ?: return
+        pendingLandingTicks++
+
+        val landed = player.isOnGround && !player.isGliding
+        if (!landed && pendingLandingTicks < LANDING_TIMEOUT_TICKS) return
+
+        pendingLanding = null
+        pendingLandingTicks = 0
+        disarmElytra()
+
+        when (resume) {
+            LandingResume.OPEN_FETCH_CONTAINER -> {
+                val containerPos = fetchPlan?.container?.id?.pos
+                if (player.isGliding) {
+                    activeSession().onSupplyContainerUnreachable()?.let { reason ->
+                        safetyStop(reason, containerPos)
+                    }
+                } else {
+                    fetchPhase = FetchPhase.OPENING
+                    if (containerPos != null) {
+                        info("Auto Print: landed and holding still at the Supply Container (${containerPos.x}, ${containerPos.y}, ${containerPos.z}); opening it now")
+                    }
+                }
+            }
+
+            LandingResume.WALK_TO_PLACEMENT, LandingResume.WALK_TO_CONTAINER -> {
+                // The next tick's travel decision walks from here.
+            }
         }
     }
 
@@ -529,6 +925,10 @@ object AutoPrint : Module(
      */
     private fun SafeContext.startFetch(plan: SupplyFetchDecision.Fetch<Item>) {
         stopBuildTask()
+        // Close any elytra-travel packet span first: the fetch episode
+        // marks its own span below, so flight packets before this point
+        // are attributed once, here, and never double-counted.
+        attributeTravelPackets()
         PathfindingBackend.active.cancel(this@AutoPrint)
         travelTarget = null
         travelTicks = 0
@@ -546,13 +946,19 @@ object AutoPrint : Module(
     }
 
     /**
-     * One tick of the fetch episode. Travel uses the Pathfinding Backend
-     * interface only and walks (elytra mode is ticket 27); arriving in
-     * reach opens the container in place — placed shulker boxes open
-     * like any placed container, with no unpacking step — and the
-     * withdraw moves exactly the planned quantity through the existing
-     * container transfer task. Failure to reach or open the container
-     * is a clean safety stop; nothing substitutes for the material.
+     * One tick of the fetch episode. Travel chooses its mode like
+     * placement travel: elytra flight to a hover over the container
+     * when conditions hold and fireworks are carried (a fetch that is
+     * itself fetching fireworks glides in to land when already airborne,
+     * and walks when on the ground), otherwise walking through the
+     * Pathfinding Backend interface only. Arriving by air always lands
+     * beside the container and holds still before opening — no container
+     * is ever opened while gliding. Opening the container in place —
+     * placed shulker boxes open like any placed container, with no
+     * unpacking step — and the withdraw moves exactly the planned
+     * quantity through the existing container transfer task. Failure to
+     * reach or open the container is a clean safety stop; nothing
+     * substitutes for the material.
      */
     private fun SafeContext.handleFetchTick() {
         val plan = fetchPlan ?: return
@@ -560,23 +966,69 @@ object AutoPrint : Module(
 
         when (fetchPhase) {
             FetchPhase.TRAVEL -> {
-                if (isInReach(containerPos)) {
-                    PathfindingBackend.active.cancel(this@AutoPrint)
-                    travelTarget = null
-                    travelTicks = 0
-                    goalIssued = false
-                    fetchPhase = FetchPhase.OPENING
-                } else {
-                    travelTowards(containerPos) {
-                        activeSession().onSupplyContainerUnreachable()?.let { reason ->
-                            safetyStop(reason, containerPos)
-                            true
-                        } ?: false
+                when {
+                    isInReach(containerPos) && !player.isGliding -> {
+                        PathfindingBackend.active.cancel(this@AutoPrint)
+                        travelTarget = null
+                        travelTicks = 0
+                        goalIssued = false
+                        fetchPhase = FetchPhase.OPENING
+                    }
+
+                    decideTravel(containerPos) is ElytraTravel &&
+                        (fireworksCarriedOrBoosting() || player.isGliding) -> {
+                        if (isInReach(containerPos) || AutoPrintTravelPlanner.isAtHover(player.pos, containerPos)) {
+                            beginLanding(
+                                LandingResume.OPEN_FETCH_CONTAINER,
+                                landingVec(containerPos),
+                                landingToOpenMessage(containerPos)
+                            )
+                        } else {
+                            elytraTravelTowards(containerPos, AutoPrintTravelPlanner.hoverPoint(containerPos)) {
+                                elytraFailedTargets += containerPos
+                                info("Auto Print: elytra travel to the Supply Container at (${containerPos.x}, ${containerPos.y}, ${containerPos.z}) timed out; landing and walking the rest of the way")
+                                beginLanding(
+                                    LandingResume.WALK_TO_CONTAINER,
+                                    landingVec(containerPos),
+                                    landingToWalkContainerMessage(containerPos)
+                                )
+                            }
+                        }
+                    }
+
+                    player.isGliding -> {
+                        // Airborne but flight conditions no longer hold
+                        // (for example the container is enclosed): land
+                        // first, then the walk below takes over.
+                        beginLanding(
+                            LandingResume.WALK_TO_CONTAINER,
+                            landingVec(containerPos),
+                            landingToWalkContainerMessage(containerPos)
+                        )
+                    }
+
+                    else -> {
+                        travelTowards(containerPos) {
+                            activeSession().onSupplyContainerUnreachable()?.let { reason ->
+                                safetyStop(reason, containerPos)
+                                true
+                            } ?: false
+                        }
                     }
                 }
             }
 
             FetchPhase.OPENING -> {
+                // Hard guard for the fetch contract: a container is
+                // never opened while gliding, whatever arrived here.
+                if (player.isGliding) {
+                    beginLanding(
+                        LandingResume.OPEN_FETCH_CONTAINER,
+                        landingVec(containerPos),
+                        landingToOpenMessage(containerPos)
+                    )
+                    return
+                }
                 val task = fetchTask ?: startOpenFetchTask(containerPos).also { fetchTask = it }
                 when (task.state) {
                     Task.State.Completed -> {
@@ -704,6 +1156,8 @@ object AutoPrint : Module(
         val previous = monitoredPos
         if (previous != null && previous !in scan.incomplete) {
             session.recordSuccess(previous)
+            // Completed by whichever mode got here: it may fly again.
+            elytraFailedTargets.remove(previous)
         }
         if (scan.incomplete.size < lastIncompleteCount) {
             stallTicks = 0
@@ -759,6 +1213,13 @@ object AutoPrint : Module(
         goalIssued = false
         cachedScanTick = -1L
         cachedScan = null
+        // Flight never outlives the run that armed it: hand ElytraFly
+        // back and forget every travel decision and pending landing.
+        disarmElytra()
+        elytraFailedTargets.clear()
+        lastTravelDecisionLog = null
+        pendingLanding = null
+        pendingLandingTicks = 0
     }
 
     /**
