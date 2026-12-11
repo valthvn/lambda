@@ -78,10 +78,10 @@ sealed interface SupplyFetchDecision<out T> {
  * per trip in the caller's need order (nearest placement first), and a
  * material found nowhere is reported missing instead of substituted.
  *
- * Fireworks are ordinary materials here: they are fetched only when one
- * is the needed material — never implicitly for any other purpose.
- * Travel mode selection (walking versus elytra) is a later ticket and
- * does not change this decision; the module walks in this ticket.
+ * Fireworks are ordinary materials here: as building material they are
+ * fetched only when one is needed. Travel-mode fireworks replenishment
+ * (ticket 27) is the module's own decision feeding this same planner a
+ * fireworks need; it does not change this decision.
  */
 object SupplyFetchPlanner {
 
