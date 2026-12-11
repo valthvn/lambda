@@ -6,7 +6,8 @@
  * this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
-import com.lambda.pathfinding.SopranoPathfindingBackend
+import com.lambda.pathfinding.BaritonePathfindingBackend
+import com.lambda.pathfinding.PathfindingBackend
 import com.lambda.pathfinding.benchmark.BenchmarkBackendException
 import com.lambda.pathfinding.benchmark.BenchmarkEvent
 import com.lambda.pathfinding.benchmark.benchmarkCandidateId
@@ -19,6 +20,7 @@ import net.minecraft.util.math.BlockPos
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
@@ -52,11 +54,12 @@ class BenchmarkSessionTest {
     )
 
     @Test
-    fun `the soprano candidate measures under its own name`() {
-        // Reports and the auto-driver's expected-backend guard derive the
-        // candidate id from the adapter implementation, so a Soprano run
-        // must label itself soprano, never baritone.
-        assertEquals("soprano", benchmarkCandidateId(SopranoPathfindingBackend))
+    fun `the baritone backend is the active candidate`() {
+        // ADR-0001 selected Baritone as the single shipped Pathfinding
+        // Backend: the active backend behind the interface is the Baritone
+        // adapter, and benchmark reports label it baritone.
+        assertSame(BaritonePathfindingBackend, PathfindingBackend.active)
+        assertEquals("baritone", benchmarkCandidateId(PathfindingBackend.active))
     }
 
     @Test
@@ -147,14 +150,14 @@ class BenchmarkSessionTest {
             backend,
             BenchmarkScenarios.byId("long-flat")!!,
             repeats = 1,
-            expectedBackendId = "soprano"
+            expectedBackendId = "baritone"
         )
 
         val error = assertFailsWith<BenchmarkBackendException> {
             session.start(BlockPos(0, 64, 0), grimFlagsTotal = 0)
         }
 
-        assertTrue(error.message!!.contains("soprano"), error.message!!)
+        assertTrue(error.message!!.contains("baritone"), error.message!!)
         assertTrue(error.message!!.contains("fake"), error.message!!)
         assertTrue(backend.pathedGoals.isEmpty())
     }
