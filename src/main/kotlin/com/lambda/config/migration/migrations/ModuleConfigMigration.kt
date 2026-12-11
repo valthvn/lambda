@@ -26,7 +26,7 @@ import tools.jackson.databind.node.ObjectNode
 @Suppress("unused")
 object ModuleConfigMigration : StepConfigMigration() {
 	override val category = ModuleCategory
-	override val latestVersion = 8
+	override val latestVersion = 9
 
 	init {
 		step(1, 2) { root ->
@@ -86,6 +86,11 @@ object ModuleConfigMigration : StepConfigMigration() {
 				if (!coordinates.has("Number Format")) coordinates.set("Number Format", format)
 			}
 			LOG.info("Migrated Module config category schema v7 -> v8: Coordinates Current Dimension tab renamed to the Number Format group")
+		}
+
+		step(8, 9) { root ->
+			val copiedTabs = MigrationUtils.copyEspSettingsToEntityEsp(root)
+			LOG.info("Migrated Module config category schema v8 -> v9: ESP settings copied to Entity ESP in $copiedTabs tabs (unified ESP settings unchanged)")
 		}
 	}
 }
