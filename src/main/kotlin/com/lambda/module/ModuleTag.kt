@@ -54,5 +54,6 @@ class ModuleTag(name: String) : Config(
         val DEBUG = ModuleTag("Debug")
         val HUD = ModuleTag("Hud")
         val ESP = ModuleTag("ESP")
+        val ENEMIES = ModuleTag("FDP")
     }
 }
