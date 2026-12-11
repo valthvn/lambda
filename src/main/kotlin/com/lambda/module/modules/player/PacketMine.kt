@@ -45,12 +45,15 @@ import com.lambda.interaction.construction.simulation.result.results.BreakResult
 import com.lambda.interaction.construction.simulation.sim
 import com.lambda.interaction.construction.verify.TargetState
 import com.lambda.interaction.manager.managers.breaking.breakRequest
+import com.lambda.interaction.tools.PlayerToolSearch
+import com.lambda.interaction.tools.ToolSearch
 import com.lambda.module.Module
 import com.lambda.module.ModuleTag
 import com.lambda.pathfinding.PathfindingBackend
 import com.lambda.threading.runSafe
 import com.lambda.threading.withSafeAutomated
 import com.lambda.util.BlockUtils.blockState
+import com.lambda.util.BlockUtils.isEmpty
 import com.lambda.util.Describable
 import com.lambda.util.NamedEnum
 import com.lambda.util.math.distSq
@@ -228,8 +231,40 @@ object PacketMine : Module(
 		}
 	}
 
+	/**
+	 * Asks the shared Tool Search service for the best tool for the first
+	 * requested block across all 36 player inventory slots. When the winner
+	 * sits in the main inventory it is swapped into the hotbar (one packet,
+	 * counted against this module's Packet Budget) and the break is deferred
+	 * to a later tick, by which time the existing hotbar selection finds the
+	 * tool in the hotbar and mines with it. Returns true when a transfer was
+	 * issued or is already in flight and the break request must be skipped
+	 * this tick. Swap visibility is unchanged: the held-slot swap itself is
+	 * still performed by the existing hotbar manager.
+	 */
+	private fun SafeContext.stageBestMainInventoryTool(requestPositions: Collection<BlockPos?>): Boolean {
+		val pos = requestPositions.firstNotNullOfOrNull { it } ?: return false
+		return withSafeAutomated {
+			if (player.isCreative || !breakConfig.swapMode.isEnabled()) return@withSafeAutomated false
+			val state = blockState(pos)
+			if (state.isEmpty) return@withSafeAutomated false
+			val choice = PlayerToolSearch.findBestTool(state, pos) ?: return@withSafeAutomated false
+			if (!ToolSearch.needsTransfer(choice.candidate)) return@withSafeAutomated false
+			val target = ToolSearch.chooseTransferTarget(
+				PlayerToolSearch.hotbarSlotStates(state, pos),
+				player.inventory.selectedSlot
+			) ?: return@withSafeAutomated false
+			when (PlayerToolSearch.stageIntoHotbar(choice, target, name)) {
+				PlayerToolSearch.StageResult.STAGED,
+				PlayerToolSearch.StageResult.PENDING -> true
+				PlayerToolSearch.StageResult.FAILED -> false
+			}
+		}
+	}
+
 	private fun SafeContext.requestBreakManager(requestPositions: Collection<BlockPos?>, reBreaking: Boolean = false) {
 		if (requestPositions.count { it != null } <= 0) return
+		if (!reBreaking && stageBestMainInventoryTool(requestPositions)) return
 		val breakContexts = withSafeAutomated {
 			requestPositions
 				.filterNotNull()

@@ -34,20 +34,19 @@ import com.lambda.interaction.container.selection.StackSelection
 import com.lambda.interaction.container.selection.select
 import com.lambda.interaction.container.selection.stackSelection
 import com.lambda.interaction.handler.handlers.ContainerHandler.findStack
-import com.lambda.interaction.manager.managers.hotbar.HotbarManager
 import com.lambda.interaction.manager.managers.rotating.RotationManager
 import com.lambda.interaction.manager.managers.rotating.rotationRequest
+import com.lambda.interaction.tools.PlayerToolSearch
+import com.lambda.interaction.tools.ToolCandidate
+import com.lambda.interaction.tools.ToolSearch
 import com.lambda.util.BlockUtils.blockState
-import com.lambda.util.BlockUtils.calcItemBlockBreakingDelta
 import com.lambda.util.BlockUtils.instantBreakable
-import com.lambda.util.item.ItemStackUtils.inventoryIndex
 import com.lambda.util.item.ItemStackUtils.inventoryIndexOrSelected
 import com.lambda.util.player.RotationUtils.lookAtBlock
 import com.lambda.util.world.raycast.RayCastUtils.blockResult
 import net.minecraft.block.BlockState
 import net.minecraft.block.FallingBlock
 import net.minecraft.block.Waterloggable
-import net.minecraft.block.pattern.CachedBlockPosition
 import net.minecraft.enchantment.Enchantments
 import net.minecraft.fluid.FlowableFluid
 import net.minecraft.fluid.LavaFluid
@@ -55,6 +54,7 @@ import net.minecraft.fluid.WaterFluid
 import net.minecraft.item.ItemStack
 import net.minecraft.util.math.BlockPos
 import net.minecraft.util.math.Direction
+import java.util.IdentityHashMap
 import kotlin.jvm.optionals.getOrNull
 
 @SimDsl
@@ -138,6 +138,15 @@ class BreakSim internal constructor(simInfo: SimInfo)
 	}
 
 	private fun AutomatedSafeContext.getSwapStack(): Pair<ItemStack, StackSelection>? {
+		// Rank hotbar candidates with the shared Tool Search rules (harvest
+		// capability and silk-touch constraints first, then mining speed
+		// including efficiency) so the tool picked here is the same tool
+		// Tool Search would pick. Candidates are precomputed by stack
+		// identity because the comparator runs outside this context.
+		val candidatesByStack = IdentityHashMap<ItemStack, ToolCandidate>()
+		player.inventory.mainStacks.take(9).forEachIndexed { slotIndex, stack ->
+			if (!stack.isEmpty) candidatesByStack[stack] = PlayerToolSearch.candidateFor(stack, slotIndex, state, pos)
+		}
 		val stackSelection =
 			stackSelection(1) {
 				countEmptyAsOne()
@@ -149,12 +158,17 @@ class BreakSim internal constructor(simInfo: SimInfo)
 				if (breakConfig.avoidSilkTouch) withoutEnchantment(Enchantments.SILK_TOUCH)
 				if (breakConfig.forceFortunePickaxe) withEnchantment(Enchantments.FORTUNE)
 				sortedWith {
-					compareByDescending<StackAndSlot<*>> {
-						it.stack.canBreak(CachedBlockPosition(world, pos, false))
-					}.thenByDescending {
-						state.calcItemBlockBreakingDelta(pos, it.stack)
-					}.thenByDescending {
-						it.stack.inventoryIndex == HotbarManager.serverSlot
+					object : Comparator<StackAndSlot<*>> {
+						override fun compare(a: StackAndSlot<*>, b: StackAndSlot<*>): Int {
+							val candidateA = candidatesByStack[a.stack]
+							val candidateB = candidatesByStack[b.stack]
+							return when {
+								candidateA == null && candidateB == null -> 0
+								candidateA == null -> 1
+								candidateB == null -> -1
+								else -> ToolSearch.compare(candidateA, candidateB)
+							}
+						}
 					}
 				}
 			}
