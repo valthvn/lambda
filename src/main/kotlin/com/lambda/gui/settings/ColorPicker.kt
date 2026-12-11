@@ -93,7 +93,7 @@ internal fun ColorPicker(setting: ColorSetting) {
 }
 
 @Composable
-private fun Picker(color: AwtColor, onColorChange: (AwtColor) -> Unit) {
+internal fun Picker(color: AwtColor, onColorChange: (AwtColor) -> Unit) {
 	val colors = LambdaTheme.colors
 
 	var hsb by
