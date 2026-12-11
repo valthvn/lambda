@@ -195,6 +195,18 @@ object MigrationUtils {
 	fun removeUnifiedEspSettings(rootNode: ObjectNode): Int =
 		if (rootNode.remove("ESP") != null) 1 else 0
 
+	/**
+	 * Removes the Capes module's persisted node. The Capes module no
+	 * longer ships with the client, so its settings (including Enabled
+	 * and Show In Click GUI) have no successor; dropping the node keeps
+	 * existing module configurations launching cleanly instead of
+	 * carrying an orphaned entry for a module that no longer exists.
+	 *
+	 * Returns 1 when the Capes node was removed, otherwise 0.
+	 */
+	fun removeCapesSettings(rootNode: ObjectNode): Int =
+		if (rootNode.remove("Capes") != null) 1 else 0
+
 	fun moveContentsIntoSettings(configNode: ObjectNode) {
 		val settingsNode = configNode.objectNode()
 		configNode.propertyStream().forEach { (key, value) ->

@@ -361,7 +361,6 @@ private fun LambdaMenu() {
 		FolderItem("Packet Logs Folder", FolderRegistry.packetLogs)
 		FolderItem("Replay Folder", FolderRegistry.replay)
 		FolderItem("Cache Folder", FolderRegistry.cache)
-		FolderItem("Capes Folder", FolderRegistry.capes)
 		FolderItem("Structures Folder", FolderRegistry.structure)
 		FolderItem("Maps Folder", FolderRegistry.maps)
 	}
