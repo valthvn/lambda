@@ -1,18 +1,22 @@
-name: Pathfinding benchmark (Baritone baseline)
+name: Pathfinding benchmark (Soprano candidate)
 
-# Ticket 19: measure the pinned Baritone candidate on CI runners (local runs
-# die at client bootstrap under memory pressure). Primary trigger for this
-# branch is a push touching this workflow file, which runs ALL remaining
-# scenarios sequentially in one job. workflow_dispatch is defined for future
-# use after merge (GitHub requires the workflow on the default branch for
-# manual dispatch); its ref input exists for that post-merge shape only.
-# short-mining is excluded: it already has a valid local report.
+# Ticket 20: measure the Soprano candidate on CI runners (local runs die
+# at client bootstrap under memory pressure), on the identical harness
+# and five scenarios as the ticket-19 Baritone baseline. The workflow is
+# on the default branch since the ticket-19 merge, so workflow_dispatch
+# runs this branch by ref; a push touching this workflow file also runs
+# ALL scenarios sequentially in one job. Each scenario can also be
+# dispatched individually with repeats=3.
+# The Soprano artifact is the released api-flavor Fabric jar for
+# Minecraft 1.21.11 (Soprano v1.2.0), downloaded below and verified
+# against its pinned sha256 before any run; it is a dependency of this
+# job only and is never committed to the repository.
 
 on:
   workflow_dispatch:
     inputs:
       scenario:
-        description: "Scenario to run (all = the four remaining measurements)"
+        description: "Scenario to run (all = all five measurements)"
         required: true
         type: choice
         options:
@@ -20,6 +24,7 @@ on:
           - long-flat
           - degraded-terrain
           - elytra-goal
+          - short-mining
           - frequent-repathing
         default: all
       repeats:
@@ -28,16 +33,18 @@ on:
         type: string
         default: "3"
       ref:
-        description: "Branch to run (only meaningful once this workflow is on the default branch)"
+        description: "Branch to run (this workflow lives on the default branch; checkout uses the dispatched ref)"
         required: false
         type: string
-        default: ticket/19-measure-baritone
+        default: ticket/20-measure-soprano
   push:
     branches:
-      - ticket/19-measure-baritone
+      - ticket/20-measure-soprano
     paths:
       - .github/workflows/pathbench.yml
       - run-scenario.sh
+      - build.gradle.kts
+      - gradle.properties
       - src/main/kotlin/com/lambda/pathfinding/benchmark/BenchmarkScenario.kt
 
 permissions:
@@ -48,6 +55,12 @@ env:
   PAPER_URL: https://fill-data.papermc.io/v1/objects/5ffef465eeeb5f2a3c23a24419d97c51afd7dbb4923ff42df9a3f58bba1ccfba/paper-1.21.11-132.jar
   PAPER_SHA256: 5ffef465eeeb5f2a3c23a24419d97c51afd7dbb4923ff42df9a3f58bba1ccfba
   GRIMAC_URL: https://cdn.modrinth.com/data/LJNGWSvH/versions/5juNo6BJ/grimac-bukkit-2.3.75-078259b.jar
+  # Soprano v1.2.0 for Minecraft 1.21.11, api flavor, Fabric loader
+  # (GitHub release soprano-v1.2.0). Digest matches the release asset
+  # metadata; verified with sha256sum before use.
+  SOPRANO_URL: https://github.com/AverWasTaken/soprano/releases/download/soprano-v1.2.0/soprano-api-fabric-1.2.0.jar
+  SOPRANO_SHA256: 29ce088e334eceae5f7d2e51b189e9175659878b8b2a44e2f6add9c29b58d706
+  SOPRANO_JAR: soprano-api-fabric-1.2.0.jar
 
 jobs:
   pathbench:
@@ -64,7 +77,7 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "$INPUT_SCENARIO" ] && [ "$INPUT_SCENARIO" != "all" ]; then
             echo "list=$INPUT_SCENARIO" >> "$GITHUB_OUTPUT"
           else
-            echo "list=long-flat degraded-terrain elytra-goal frequent-repathing" >> "$GITHUB_OUTPUT"
+            echo "list=long-flat degraded-terrain elytra-goal short-mining frequent-repathing" >> "$GITHUB_OUTPUT"
           fi
           echo "repeats=${{ inputs.repeats || '3' }}" >> "$GITHUB_OUTPUT"
 
@@ -81,6 +94,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y xvfb x11-utils xfonts-base
           Xvfb -help >/dev/null 2>&1 || true
+
+      - name: Download and verify the pinned Soprano artifact
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/libs"
+          curl -fsSL -o "$GITHUB_WORKSPACE/libs/$SOPRANO_JAR" "$SOPRANO_URL"
+          echo "$SOPRANO_SHA256  $GITHUB_WORKSPACE/libs/$SOPRANO_JAR" | sha256sum -c -
+          ls -l "$GITHUB_WORKSPACE/libs/$SOPRANO_JAR"
 
       - name: Download pinned Paper + GrimAC and write server config
         run: |
@@ -161,7 +182,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: pathbench-baritone-${{ github.run_number }}
+          name: pathbench-soprano-${{ github.run_number }}
           path: |
             run/lambda/path-bench/*.txt
             pathbench-logs/*.log
