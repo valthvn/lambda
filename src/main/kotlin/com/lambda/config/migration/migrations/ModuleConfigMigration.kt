@@ -26,7 +26,7 @@ import tools.jackson.databind.node.ObjectNode
 @Suppress("unused")
 object ModuleConfigMigration : StepConfigMigration() {
 	override val category = ModuleCategory
-	override val latestVersion = 11
+	override val latestVersion = 12
 
 	init {
 		step(1, 2) { root ->
@@ -101,6 +101,17 @@ object ModuleConfigMigration : StepConfigMigration() {
 		step(10, 11) { root ->
 			val copied = MigrationUtils.copySearchBlocksToBlockEsp(root)
 			LOG.info("Migrated Module config category schema v10 -> v11: Search block list copied to Block ESP ($copied block list, Search settings unchanged)")
+		}
+
+		step(11, 12) { root ->
+			// Contract step of the ESP split: the unified ESP module is
+			// removed, so its persisted node (including its Enabled and
+			// Keybind) goes too. Its mapped settings already live in
+			// Entity ESP and Storage ESP from the v8 -> v9 and v9 -> v10
+			// steps; the non-mapping settings keep the final defaults
+			// documented on MigrationUtils.removeUnifiedEspSettings.
+			val removed = MigrationUtils.removeUnifiedEspSettings(root)
+			LOG.info("Migrated Module config category schema v11 -> v12: unified ESP settings removed ($removed node, successors unchanged)")
 		}
 	}
 }

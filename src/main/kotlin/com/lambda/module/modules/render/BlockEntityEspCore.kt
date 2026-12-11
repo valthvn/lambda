@@ -22,14 +22,14 @@ import net.minecraft.block.entity.BlockEntity
 import net.minecraft.util.math.Box
 
 /**
- * The block-entity scan and box computation shared by the unified ESP
- * module and the split ESP modules (Storage ESP today, Block ESP later).
+ * The block-entity scan and box computation shared by the split ESP
+ * modules, used by Storage ESP.
  *
- * This is the exact chunk walk the unified ESP module used for its
- * block-entity section: every loaded chunk's block entities are visited,
- * and a block entity's boxes are its outline shape's bounding boxes
- * offset to its position. Selection, colors and draw calls stay with the
- * calling module so each ESP module keeps its own settings.
+ * This is the exact chunk walk the former unified ESP module used for
+ * its block-entity section: every loaded chunk's block entities are
+ * visited, and a block entity's boxes are its outline shape's bounding
+ * boxes offset to its position. Selection, colors and draw calls stay
+ * with the calling module so each ESP module keeps its own settings.
  */
 object BlockEntityEspCore {
 
