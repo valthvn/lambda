@@ -23,6 +23,10 @@ package com.lambda.module.modules.player
 
 import com.lambda.Lambda.mc
 import com.lambda.config.settings.comparable.boolSetting
+import com.lambda.config.settings.comparable.enumSetting
+import com.lambda.config.settings.numeric.intSetting
+import com.lambda.event.events.TickEvent
+import com.lambda.event.listener.SafeListener.Companion.listen
 import com.lambda.mixin.render.HandledScreenAccessorMixin
 import com.lambda.module.Module
 import com.lambda.module.ModuleTag
@@ -46,23 +50,29 @@ import org.lwjgl.glfw.GLFW
 private const val MODULE_NAME = "MouseTweaks"
 
 /**
- * Native MouseTweaks core drags in standard container screens, with no
- * external mod at runtime: right-drag distributes the cursor stack one per
- * entered slot, left-drag with an item merges into entered compatible slots
- * (shift variant quick-moves them), and shift-left-drag without an item
- * quick-moves each entered slot. Every click goes through the vanilla
- * slot-click path and is attributed to this module in the Packet Budget
- * counter (packet coalescing within a tick is a later refinement; this port
- * emits at most the reference's one click per entered slot, two for a merge).
+ * Native MouseTweaks in standard container screens, with no external mod at
+ * runtime: right-drag distributes the cursor stack one per entered slot,
+ * left-drag with an item merges into entered compatible slots (shift variant
+ * quick-moves them), shift-left-drag without an item quick-moves each entered
+ * slot, and the mouse wheel over a slot pushes items out of it into matching
+ * slots or pulls matching items into it (bundles excluded, search order and
+ * scroll scaling configurable as in the reference). Custom screens opt out
+ * with the [MouseTweaksIgnore] / [MouseTweaksDisableWheelTweak] annotations.
  *
- * The mouse entry points are invoked from HandledScreenMixin; the drag
- * decisions themselves live in [MouseTweaksDragLogic] so they stay headlessly
- * testable.
+ * Every click goes through the vanilla slot-click path and is attributed to
+ * this module in the Packet Budget counter. Deviation from upstream: clicks
+ * are coalesced per tick under the module's Packet Budget ([maxClicksPerTick])
+ * through [MouseTweaksClickQueue] instead of one click per entered slot,
+ * without dropping the final item movement of a gesture.
+ *
+ * The mouse entry points are invoked from HandledScreenMixin; the drag and
+ * wheel decisions live in [MouseTweaksDragLogic] / [MouseTweaksWheelLogic] so
+ * they stay headlessly testable.
  */
 @Suppress("unused")
 object MouseTweaks : Module(
 	name = MODULE_NAME,
-	description = "MouseTweaks drags: right-drag distribute, left-drag merge, shift-drag quick-move.",
+	description = "MouseTweaks drags and wheel push/pull, coalesced per tick within a Packet Budget.",
 	tag = ModuleTag.PLAYER,
 	enabledByDefault = true,
 ) {
@@ -81,13 +91,50 @@ object MouseTweaks : Module(
 		true,
 		description = "Shift-left-drag without an item quick-moves each entered slot.",
 	)
+	private val wheelTweak by boolSetting(
+		"Wheel Tweak",
+		true,
+		description = "Scroll over a slot to push its items out or pull matching items in.",
+	)
+	private val wheelSearchOrder by enumSetting(
+		"Wheel Search Order",
+		MouseTweaksWheelSearchOrder.LAST_TO_FIRST,
+		description = "Order matching pull slots are searched in.",
+	)
+	private val scrollScaling by enumSetting(
+		"Scroll Scaling",
+		MouseTweaksScrollScaling.PROPORTIONAL,
+		description = "Proportional moves one item per wheel notch; Always One moves one item per scroll event.",
+	)
+	private val maxClicksPerTick by intSetting(
+		"Max Clicks Per Tick",
+		5,
+		1..20,
+		1,
+		description = "Packet Budget for drag and wheel clicks: excess clicks are queued and sent on following ticks, never dropped while the screen stays open.",
+	)
 
 	private val dragLogic = MouseTweaksDragLogic()
+	private val wheelLogic = MouseTweaksWheelLogic()
+	private val clickQueue = MouseTweaksClickQueue()
 	private var trackedScreen: Screen? = null
 
 	init {
+		onEnable {
+			clickQueue.clear()
+			clickQueue.advanceTick(maxClicksPerTick)
+		}
+
 		onDisable {
 			resetDrag()
+		}
+
+		// Refill the Packet Budget allowance once per tick and send queued
+		// clicks, so a long drag or a burst of wheel events cannot emit more
+		// than the allowance in a single tick.
+		listen<TickEvent.Pre> {
+			clickQueue.advanceTick(maxClicksPerTick)
+			drainQueue()
 		}
 	}
 
@@ -95,6 +142,7 @@ object MouseTweaks : Module(
 	fun handleMouseClicked(screen: Screen, x: Double, y: Double, buttonId: Int) {
 		if (!isEnabled) return resetDrag()
 		val handled = screen as? HandledScreen<*> ?: return
+		if (isScreenIgnored(screen)) return resetDrag()
 		val accessor = handled as? HandledScreenAccessorMixin ?: return
 		val button = MouseTweaksButton.entries.firstOrNull { it.value == buttonId } ?: return
 		val cursorStack = handled.screenHandler.cursorStack
@@ -113,6 +161,7 @@ object MouseTweaks : Module(
 	fun handleMouseDragged(screen: Screen, x: Double, y: Double, buttonId: Int) {
 		if (!isEnabled) return resetDrag()
 		val handled = screen as? HandledScreen<*> ?: return
+		if (isScreenIgnored(screen)) return resetDrag()
 		val accessor = handled as? HandledScreenAccessorMixin ?: return
 		val button = MouseTweaksButton.entries.firstOrNull { it.value == buttonId } ?: return
 		val cursorStack = handled.screenHandler.cursorStack
@@ -132,10 +181,85 @@ object MouseTweaks : Module(
 	/** Mouse release inside a container screen. */
 	fun handleMouseReleased(screen: Screen, buttonId: Int) {
 		if (!isEnabled) return resetDrag()
+		if (isScreenIgnored(screen)) return resetDrag()
 		val button = MouseTweaksButton.entries.firstOrNull { it.value == buttonId } ?: return
 
 		syncScreen(screen)
 		dragLogic.onMouseReleased(button)
+		// Queued clicks keep draining on the following ticks after the
+		// release, so the gesture's final item movement is not dropped.
+		drainQueue()
+	}
+
+	/**
+	 * Mouse wheel inside a container screen; runs before vanilla handles it.
+	 * Returns whether the scroll was handled (and vanilla scrolling, such as
+	 * bundle highlighting, should be cancelled).
+	 */
+	fun handleMouseScrolled(screen: Screen, x: Double, y: Double, verticalAmount: Double): Boolean {
+		if (!isEnabled) {
+			resetDrag()
+			return false
+		}
+		val handled = screen as? HandledScreen<*> ?: return false
+		if (isScreenIgnored(screen)) {
+			resetDrag()
+			return false
+		}
+		if (isWheelDisabled(screen) || !wheelTweak) return false
+		val accessor = handled as? HandledScreenAccessorMixin ?: return false
+
+		syncScreen(screen)
+		val hovered = accessor.invokeGetSlotAt(x, y) ?: return false
+		val cursorStack = handled.screenHandler.cursorStack
+		val selectedStack = hovered.stack
+
+		// Equality kinds group slots whose stacks are item-and-components equal.
+		val representatives = mutableListOf<ItemStack>()
+		fun kindOf(stack: ItemStack): Int {
+			if (stack.isEmpty) return -1
+			val existing = representatives.indexOfFirst { ItemStack.areEqual(it, stack) }
+			if (existing >= 0) return existing
+			representatives.add(stack)
+			return representatives.lastIndex
+		}
+
+		val wheelSlots = handled.screenHandler.slots.map { slot ->
+			val stack = slot.stack
+			MouseTweaksWheelSlot(
+				slotId = slot.id,
+				stackCount = stack.count,
+				stackMaxCount = if (stack.isEmpty) {
+					slot.getMaxItemCount(selectedStack)
+				} else {
+					slot.getMaxItemCount(stack)
+				},
+				kind = kindOf(stack),
+				isCraftingOutput = isCraftingOutputSlot(slot),
+				ignored = isIgnored(screen, slot),
+				inPlayerInventory = slot.inventory is PlayerInventory,
+				isBundle = stack.item is BundleItem,
+				acceptsSelectedStack = selectedStack.isEmpty || slot.canInsert(selectedStack),
+				acceptsCursorStack = cursorStack.isEmpty || slot.canInsert(cursorStack),
+			)
+		}
+
+		val result = wheelLogic.onMouseScrolled(
+			slots = wheelSlots,
+			hoveredSlotId = hovered.id,
+			cursor = cursorSnapshot(cursorStack),
+			cursorKind = kindOf(cursorStack),
+			cursorCompatibleWithSelected = cursorStack.isEmpty
+				|| selectedStack.isEmpty
+				|| ItemStack.areEqual(selectedStack, cursorStack),
+			scrollDelta = verticalAmount,
+			settings = currentWheelSettings(),
+		)
+		if (result.clicks.isNotEmpty()) {
+			clickQueue.enqueue(result.clicks)
+			drainQueue()
+		}
+		return result.handled
 	}
 
 	private fun executeClicks(
@@ -153,14 +277,43 @@ object MouseTweaks : Module(
 		}
 		if (result.clicks.isEmpty()) return
 
+		// Coalesce within the per-tick Packet Budget instead of emitting every
+		// click now; the remainder drains on following ticks (see drainQueue).
+		clickQueue.enqueue(result.clicks)
+		drainQueue()
+	}
+
+	/**
+	 * Sends queued clicks up to the current tick's remaining allowance through
+	 * the vanilla slot-click path. Clicks whose screen is gone are dropped
+	 * with the queue; right-click distribute clicks are re-checked against
+	 * the live cursor so a click queued while the cursor still held items
+	 * cannot pick up half a stack once the cursor has emptied.
+	 */
+	private fun drainQueue() {
+		val handled = trackedScreen as? HandledScreen<*> ?: run {
+			clickQueue.clear()
+			return
+		}
+		if (mc.currentScreen !== handled) return resetDrag()
+		val accessor = handled as? HandledScreenAccessorMixin ?: run {
+			clickQueue.clear()
+			return
+		}
+
+		val clicks = clickQueue.drain()
+		if (clicks.isEmpty()) return
+
 		val slots = handled.screenHandler.slots
-		for (click in result.clicks) {
+		for (click in clicks) {
 			val slot = slots.getOrNull(click.slotId)?.takeIf { it.id == click.slotId } ?: continue
-			repeat(click.times) {
-				val action = if (click.quickMove) SlotActionType.QUICK_MOVE else SlotActionType.PICKUP
-				accessor.invokeOnMouseClick(slot, slot.id, click.button.value, action)
-				recordDragPacket()
+			if (click.button == MouseTweaksButton.RIGHT && !click.quickMove) {
+				if (handled.screenHandler.cursorStack.isEmpty) continue
+				if (isCraftingOutputSlot(slot)) continue
 			}
+			val action = if (click.quickMove) SlotActionType.QUICK_MOVE else SlotActionType.PICKUP
+			accessor.invokeOnMouseClick(slot, slot.id, click.button.value, action)
+			recordDragPacket()
 		}
 	}
 
@@ -182,6 +335,25 @@ object MouseTweaks : Module(
 		lmbWithoutItemEnabled = lmbTweakWithoutItem,
 	)
 
+	private fun currentWheelSettings() = MouseTweaksWheelSettings(
+		wheelEnabled = wheelTweak,
+		searchOrder = wheelSearchOrder,
+		scrollScaling = scrollScaling,
+	)
+
+	/** Custom screens opt out of all tweaks via the ignore annotation (see [MouseTweaksScreenPolicy]). */
+	private fun isScreenIgnored(screen: Screen): Boolean =
+		MouseTweaksScreenPolicy.isMouseTweaksDisabled(annotationNames(screen))
+
+	/** Custom screens opt out of the wheel tweak alone via its annotation. */
+	private fun isWheelDisabled(screen: Screen): Boolean =
+		MouseTweaksScreenPolicy.isWheelTweakDisabled(annotationNames(screen))
+
+	private fun annotationNames(screen: Screen): List<String> =
+		screen.javaClass.annotations.mapNotNull { annotation ->
+			runCatching { annotation.annotationClass.qualifiedName }.getOrNull()
+		}
+
 	private fun cursorSnapshot(stack: ItemStack) = MouseTweaksCursor(
 		isEmpty = stack.isEmpty,
 		count = stack.count,
@@ -196,11 +368,7 @@ object MouseTweaks : Module(
 			stackEmpty = stack.isEmpty,
 			stackCount = stack.count,
 			stackMaxCount = slot.getMaxItemCount(stack),
-			// The reference's crafting outputs, plus the crafter output slot in 1.21.11.
-			isCraftingOutput = slot is CraftingResultSlot
-				|| slot is FurnaceOutputSlot
-				|| slot is TradeOutputSlot
-				|| slot is CrafterOutputSlot,
+			isCraftingOutput = isCraftingOutputSlot(slot),
 			stacksCompatibleWithCursor = stack.isEmpty
 				|| cursorStack.isEmpty
 				|| ItemStack.areEqual(stack, cursorStack),
@@ -212,6 +380,13 @@ object MouseTweaks : Module(
 	private fun isIgnored(screen: Screen, slot: Slot): Boolean =
 		screen is CreativeInventoryScreen && slot.inventory !is PlayerInventory
 
+	// The reference's crafting outputs, plus the crafter output slot in 1.21.11.
+	private fun isCraftingOutputSlot(slot: Slot): Boolean =
+		slot is CraftingResultSlot
+			|| slot is FurnaceOutputSlot
+			|| slot is TradeOutputSlot
+			|| slot is CrafterOutputSlot
+
 	private fun isShiftDown(): Boolean =
 		InputUtil.isKeyPressed(mc.window, GLFW.GLFW_KEY_LEFT_SHIFT)
 			|| InputUtil.isKeyPressed(mc.window, GLFW.GLFW_KEY_RIGHT_SHIFT)
@@ -220,11 +395,15 @@ object MouseTweaks : Module(
 		if (screen !== trackedScreen) {
 			trackedScreen = screen
 			dragLogic.reset()
+			wheelLogic.reset()
+			clickQueue.clear()
 		}
 	}
 
 	private fun resetDrag() {
 		trackedScreen = null
 		dragLogic.reset()
+		wheelLogic.reset()
+		clickQueue.clear()
 	}
 }
