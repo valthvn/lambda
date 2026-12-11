@@ -41,12 +41,17 @@ fun Automated.hotbarRequest(
  *     // nowOrNothing is true by default, silent swapping requires it to be true, normal swapping does not
  *     // .done checks if the request is done so if it is false you don't want to continue execution
  *     if (!HotbarRequest(slot, this@ModuleObjectName, nowOrNothing = false).submit().done) return@runSafe
+ *
+ * A request carrying a [hiddenSwapSpec] goes through the shared Hidden Swap
+ * arbitration instead of the legacy keep-ticks path: [done] then reports
+ * whether the arbitration session for this owner holds [slot].
  */
 class HotbarRequest(
 	val slot: Int,
 	var keepTicks: Int = automated.hotbarConfig.keepTicks,
 	val swapPause: Int = automated.hotbarConfig.swapPause,
 	override val nowOrNothing: Boolean = false,
+	val hiddenSwapSpec: HiddenSwapSpec? = null,
 	automated: Automated
 ) : Request(), Automated by automated {
 	override val requestId = ++requestCount
@@ -56,7 +61,14 @@ class HotbarRequest(
 	var swapPauseAge = 0
 
 	override val done: Boolean
-		get() = slot == HotbarManager.activeSlot && swapPauseAge >= swapPause
+		get() = if (hiddenSwapSpec != null) {
+			// The session held age stands in for the legacy swap pause: the
+			// caller waits until the server has had the requested ticks to
+			// recognize the swapped item.
+			HotbarManager.isHiddenSwapSessionActive(hiddenSwapSpec, slot, swapPause)
+		} else {
+			slot == HotbarManager.activeSlot && swapPauseAge >= swapPause
+		}
 
 	@ManagerDslMarker
 	override fun submit(queueIfMismatchedStage: Boolean) =
@@ -77,6 +89,7 @@ class HotbarRequestBuilder internal constructor(
 ) {
 	private var keepTicks: Int = automated.hotbarConfig.keepTicks
 	private var swapPause: Int = automated.hotbarConfig.swapPause
+	private var hiddenSwapSpec: HiddenSwapSpec? = null
 
 	fun keepTicks(keepTicks: Int) {
 		this.keepTicks = keepTicks
@@ -86,5 +99,17 @@ class HotbarRequestBuilder internal constructor(
 		this.swapPause = swapPause
 	}
 
-	internal fun build() = HotbarRequest(slot, keepTicks, swapPause, nowOrNothing, automated)
+	/** Routes this request through the shared Hidden Swap arbitration. */
+	fun hiddenSwap(spec: HiddenSwapSpec) {
+		this.hiddenSwapSpec = spec
+	}
+
+	internal fun build() = HotbarRequest(
+		slot = slot,
+		keepTicks = keepTicks,
+		swapPause = swapPause,
+		nowOrNothing = nowOrNothing,
+		hiddenSwapSpec = hiddenSwapSpec,
+		automated = automated
+	)
 }

@@ -71,6 +71,7 @@ import com.lambda.interaction.manager.managers.breaking.BreakManager.rotationReq
 import com.lambda.interaction.manager.managers.breaking.BreakManager.updateBreakProgress
 import com.lambda.interaction.manager.managers.breaking.BreakManager.updatePreProcessing
 import com.lambda.interaction.manager.managers.breaking.SwapInfo.Companion.getSwapInfo
+import com.lambda.interaction.manager.managers.hotbar.HotbarManager
 import com.lambda.interaction.manager.managers.hotbar.HotbarRequest
 import com.lambda.interaction.manager.managers.hotbar.hotbarRequest
 import com.lambda.interaction.manager.managers.rotating.RotationRequest
@@ -333,7 +334,18 @@ object BreakManager : Manager<BreakRequest>(0), PositionBlocking {
 						if (isEmpty()) true
 						else {
 							forEach { breakInfo ->
-								updateBreakProgress(breakInfo)
+								if (breakInfo.request.hiddenSwapSpec != null) {
+									// Break simulation reads the server-held
+									// item: the act-as-held guard moves the
+									// client selection to the session slot for
+									// the progress packets and restores it
+									// immediately (nested-safe).
+									HotbarManager.withActAsHeld(player) {
+										updateBreakProgress(breakInfo)
+									}
+								} else {
+									updateBreakProgress(breakInfo)
+								}
 							}
 							false
 						}
@@ -435,10 +447,22 @@ object BreakManager : Manager<BreakRequest>(0), PositionBlocking {
 
 				hotbarRequest =
 					with(last) {
-						request.hotbarRequest(context.hotbarIndex, nowOrNothing = true) {
-							keepTicks(request.hotbarConfig.keepTicks.coerceAtLeast(minKeepTicks))
-							swapPause(request.hotbarConfig.swapPause.coerceAtLeast(serverSwapTicks - 1))
-						}.submit(false)
+						val hiddenSwapSpec = request.hiddenSwapSpec
+						if (hiddenSwapSpec != null) {
+							// Shared Hidden Swap arbitration (PacketMine):
+							// the arbiter owns priority, minimum hold, and
+							// release-delay timing for this tool slot.
+							request.hotbarRequest(context.hotbarIndex, nowOrNothing = true) {
+								hiddenSwap(hiddenSwapSpec)
+								keepTicks(0)
+								swapPause(request.hotbarConfig.swapPause.coerceAtLeast(serverSwapTicks - 1))
+							}.submit(false)
+						} else {
+							request.hotbarRequest(context.hotbarIndex, nowOrNothing = true) {
+								keepTicks(request.hotbarConfig.keepTicks.coerceAtLeast(minKeepTicks))
+								swapPause(request.hotbarConfig.swapPause.coerceAtLeast(serverSwapTicks - 1))
+							}.submit(false)
+						}
 					}
 
 				return

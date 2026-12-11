@@ -45,10 +45,10 @@ import net.minecraft.util.math.BlockPos
  * Transferring into the hotbar is a single vanilla SWAP container click
  * through the inventory manager, so the displaced hotbar stack lands in
  * the candidate's home slot and the click stays inside the existing
- * packet-limit handling. Swap visibility is unchanged: once the tool is
- * in the hotbar, the pre-existing hotbar manager performs the held-slot
- * swap exactly as before. Hidden Swap arbitration and restoring the
- * displaced stack afterwards are separate later tickets.
+ * packet-limit handling. Once the tool is in the hotbar, the shared
+ * Hidden Swap arbitration in the hotbar manager holds it as the
+ * server-held slot. Restoring the displaced stack afterwards is Deep
+ * Swap staging, a separate later ticket.
  */
 object PlayerToolSearch {
 
