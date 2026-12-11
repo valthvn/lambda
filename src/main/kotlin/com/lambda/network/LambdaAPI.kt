@@ -54,7 +54,6 @@ object LambdaAPI : Config(
     val assets by stringSetting("Assets", "https://raw.githubusercontent.com/beanbag44/lambda-assets/refs/heads/master")
 
     val mappings get() = "$assets/mappings" // Folder containing mappings for our dynamic serializer
-    val capes get() = "$assets/capes" // Folder containing all the capes, add .txt to get the list of available capes
     val gameVersion: String = SharedConstants.getGameVersion().name()
 
     private var hash: String? = null

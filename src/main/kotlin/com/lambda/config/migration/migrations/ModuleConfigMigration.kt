@@ -26,7 +26,7 @@ import tools.jackson.databind.node.ObjectNode
 @Suppress("unused")
 object ModuleConfigMigration : StepConfigMigration() {
 	override val category = ModuleCategory
-	override val latestVersion = 12
+	override val latestVersion = 13
 
 	init {
 		step(1, 2) { root ->
@@ -112,6 +112,14 @@ object ModuleConfigMigration : StepConfigMigration() {
 			// documented on MigrationUtils.removeUnifiedEspSettings.
 			val removed = MigrationUtils.removeUnifiedEspSettings(root)
 			LOG.info("Migrated Module config category schema v11 -> v12: unified ESP settings removed ($removed node, successors unchanged)")
+		}
+
+		step(12, 13) { root ->
+			// The Capes module is removed, so its persisted node (including
+			// its Enabled and Show In Click GUI entries) goes too. There is
+			// no successor module; other module nodes are unchanged.
+			val removed = MigrationUtils.removeCapesSettings(root)
+			LOG.info("Migrated Module config category schema v12 -> v13: Capes settings removed ($removed node)")
 		}
 	}
 }
