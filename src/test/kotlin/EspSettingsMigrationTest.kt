@@ -102,4 +102,93 @@ class EspSettingsMigrationTest {
         assertEquals(0, MigrationUtils.copyEspSettingsToEntityEsp(root))
         assertFalse(root.has("Entity ESP"))
     }
+
+    @Test
+    fun `contract step removes the unified ESP node and leaves successor nodes untouched`() {
+        val root = root(
+            """
+            {
+              "ESP": {"Settings": {"Enabled": true, "General": {"Mode": "Box"}}},
+              "Entity ESP": {"Settings": {"Enabled": true, "General": {"Mode": "Shader"}}},
+              "Storage ESP": {"Settings": {"General": {"Mode": "Box"}}},
+              "Block ESP": {"Settings": {"Blocks": ["minecraft:chest"]}}
+            }
+            """.trimIndent()
+        )
+
+        assertEquals(1, MigrationUtils.removeUnifiedEspSettings(root))
+
+        assertFalse(root.has("ESP"))
+        assertTrue(settings(root, "Entity ESP").get("Enabled").asBoolean())
+        assertEquals("Shader", settings(root, "Entity ESP").get("General").get("Mode").asString())
+        assertEquals("Box", settings(root, "Storage ESP").get("General").get("Mode").asString())
+        val blocks = settings(root, "Block ESP").get("Blocks")
+        assertEquals("minecraft:chest", blocks.get(0).asString())
+    }
+
+    @Test
+    fun `contract step does nothing without a unified ESP node`() {
+        val root = root("{}")
+
+        assertEquals(0, MigrationUtils.removeUnifiedEspSettings(root))
+        assertFalse(root.has("ESP"))
+        assertFalse(root.has("Entity ESP"))
+    }
+
+    @Test
+    fun `full upgrade chain ends with successors configured and no unified ESP node`() {
+        // A pre-split profile crossing every ESP step in chain order:
+        // v8 -> v9 copies ESP into Entity ESP, v9 -> v10 copies the ESP
+        // General tab into Storage ESP, v10 -> v11 copies the Search block
+        // list into Block ESP, and the v11 -> v12 contract step removes the
+        // unified ESP node once its settings live in the successors.
+        val root = root(
+            """
+            {
+              "ESP": {
+                "Settings": {
+                  "Enabled": true,
+                  "Keybind": {"key": 82},
+                  "General": {"Mode": "Box", "Depth Test": true},
+                  "Entities": {"Enable Player Entities": true, "Enable Block Entities": true, "Block Entities": ["ChestBlockEntity"]},
+                  "Colors": {"Player Color": {"r": 1}, "Block Color": {"r": 3}}
+                },
+                "Properties": {}
+              },
+              "Search": {"Settings": {"Blocks": ["minecraft:beacon"]}}
+            }
+            """.trimIndent()
+        )
+
+        assertEquals(3, MigrationUtils.copyEspSettingsToEntityEsp(root))
+        assertEquals(1, MigrationUtils.copyEspSettingsToStorageEsp(root))
+        assertEquals(1, MigrationUtils.copySearchBlocksToBlockEsp(root))
+        assertEquals(1, MigrationUtils.removeUnifiedEspSettings(root))
+
+        assertFalse(root.has("ESP"))
+
+        val entityEsp = settings(root, "Entity ESP")
+        assertFalse(entityEsp.has("Enabled"))
+        assertFalse(entityEsp.has("Keybind"))
+        assertEquals("Box", entityEsp.get("General").get("Mode").asString())
+        assertTrue(entityEsp.get("Entities").get("Enable Player Entities").asBoolean())
+        assertFalse(entityEsp.get("Entities").has("Enable Block Entities"))
+        assertFalse(entityEsp.get("Entities").has("Block Entities"))
+        assertTrue(entityEsp.get("Colors").has("Player Color"))
+        assertFalse(entityEsp.get("Colors").has("Block Color"))
+
+        val storageEsp = settings(root, "Storage ESP")
+        assertFalse(storageEsp.has("Enabled"))
+        assertFalse(storageEsp.has("Keybind"))
+        assertEquals("Box", storageEsp.get("General").get("Mode").asString())
+        assertFalse(storageEsp.has("Entities"))
+        assertFalse(storageEsp.has("Colors"))
+
+        val blockEsp = settings(root, "Block ESP")
+        assertFalse(blockEsp.has("Enabled"))
+        assertEquals("minecraft:beacon", blockEsp.get("Blocks").get(0).asString())
+
+        // Search is not part of the ESP contract and keeps its configuration.
+        assertEquals("minecraft:beacon", settings(root, "Search").get("Blocks").get(0).asString())
+    }
 }

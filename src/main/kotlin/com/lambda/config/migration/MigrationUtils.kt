@@ -99,10 +99,11 @@ object MigrationUtils {
 	 * module so an existing ESP configuration survives the ESP split.
 	 * Only the tabs that map unambiguously are copied; module-level settings
 	 * (Enabled, Keybind, ...) are not, so Entity ESP starts disabled with no
-	 * keybind and can run beside the unified ESP module. Block-entity
-	 * settings are dropped here; they belong to the later block/storage
-	 * ESP modules. The source ESP node is left untouched and an existing
-	 * Entity ESP node is never overwritten. Returns how many tabs were copied.
+	 * keybind. Block-entity settings are dropped here; they belong to the
+	 * later block/storage ESP modules. The source ESP node is left
+	 * untouched by this step (the contract step removes it after every
+	 * successor copy has run) and an existing Entity ESP node is never
+	 * overwritten. Returns how many tabs were copied.
 	 */
 	fun copyEspSettingsToEntityEsp(rootNode: ObjectNode): Int {
 		if (rootNode.has("Entity ESP")) return 0
@@ -134,9 +135,10 @@ object MigrationUtils {
 	 * entity selection and color tabs do not map onto storage blocks, so
 	 * Storage ESP keeps its own per-type defaults there. Module-level
 	 * settings are not copied, so Storage ESP starts disabled with no
-	 * keybind and can run beside the unified ESP module. The source ESP
-	 * node is left untouched and an existing Storage ESP node is never
-	 * overwritten. Returns how many tabs were copied.
+	 * keybind. The source ESP node is left untouched by this step (the
+	 * contract step removes it after every successor copy has run) and an
+	 * existing Storage ESP node is never overwritten. Returns how many
+	 * tabs were copied.
 	 */
 	fun copyEspSettingsToStorageEsp(rootNode: ObjectNode): Int {
 		if (rootNode.has("Storage ESP")) return 0
@@ -168,6 +170,30 @@ object MigrationUtils {
 		settings.set("Blocks", blocks.deepCopy())
 		return 1
 	}
+
+	/**
+	 * Removes the unified ESP module's persisted node, the final step of
+	 * the ESP split. By the time this runs in the migration chain, every
+	 * setting that mapped unambiguously has been copied to its successor:
+	 * the General, Entities, and Colors tabs (minus the block-entity
+	 * settings below) live in Entity ESP, the General tab also lives in
+	 * Storage ESP as its own independent rendering settings, and the
+	 * Search block list lives in Block ESP. Removing the node also drops
+	 * the unified module's Enabled/Keybind, so no successor inherits them.
+	 *
+	 * The unified settings with no successor keep these final defaults:
+	 * - "Enable Block Entities" and "Block Entities": no ESP module
+	 *   highlights block entities by that selection anymore. Storage ESP
+	 *   covers storage block entities through its per-type toggles (all
+	 *   on by default); other block entities are only highlighted when
+	 *   their block is added to Block ESP's Blocks list.
+	 * - "Block Color": replaced by Storage ESP's per-type colors and
+	 *   Block ESP's per-block colors, each with their own defaults.
+	 *
+	 * Returns 1 when the unified ESP node was removed, otherwise 0.
+	 */
+	fun removeUnifiedEspSettings(rootNode: ObjectNode): Int =
+		if (rootNode.remove("ESP") != null) 1 else 0
 
 	fun moveContentsIntoSettings(configNode: ObjectNode) {
 		val settingsNode = configNode.objectNode()
