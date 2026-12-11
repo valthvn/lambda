@@ -12,7 +12,6 @@ import com.lambda.Lambda.mc
 import com.lambda.event.events.TickEvent
 import com.lambda.event.listener.SafeListener.Companion.listen
 import com.lambda.event.listener.UnsafeListener.Companion.listenUnsafe
-import com.lambda.pathfinding.PathfindingBackend
 import com.lambda.util.CommunicationUtils.info
 import com.lambda.util.CommunicationUtils.logError
 import net.minecraft.block.Blocks
@@ -256,14 +255,7 @@ object PathBenchmarkAutoDriver {
     private fun startCurrentScenario() {
         val scenario = currentScenario ?: return
         sendCommand(REFILL_COMMAND)
-        // The expected candidate is derived from the active adapter, so
-        // the same driver measures whichever backend is active and
-        // labels its reports truthfully.
-        val started = runner.startScenario(
-            scenario,
-            repeats,
-            expectedBackendId = benchmarkCandidateId(PathfindingBackend.active)
-        )
+        val started = runner.startScenario(scenario, repeats, expectedBackendId = "baritone")
         if (!started) {
             skipScenario("the runner refused to start it (see the error above)")
             return
