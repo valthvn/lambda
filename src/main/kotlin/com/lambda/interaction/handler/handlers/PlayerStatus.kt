@@ -77,3 +77,46 @@ object IdentitySets {
         return conflicts.size
     }
 }
+
+/**
+ * One action of the middle-click Friend/Enemy interaction family.
+ * The removal variation of each list is its shifted counterpart.
+ */
+enum class SocialClickAction {
+    AddFriend,
+    RemoveFriend,
+    AddEnemy,
+    RemoveEnemy
+}
+
+/**
+ * Pure resolution of simultaneously satisfied social click binds.
+ *
+ * Several binds can be satisfied by one press (a plain middle-click also
+ * satisfies the shifted and alt binds), so the bind carrying the most
+ * modifiers wins: with the default binds, plain middle-click adds a
+ * Friend, shift+middle-click removes the Friend, alt+middle-click adds
+ * an Enemy and alt+shift+middle-click removes the Enemy. Ties at the
+ * same modifier count break deterministically toward removal, then
+ * toward Enemies, so rebinding two actions onto the same combo still
+ * has one stable winner instead of depending on listener order.
+ */
+object SocialClicks {
+
+    /**
+     * Chooses the winning action among the [satisfied] actions, each
+     * paired with its bind's modifier count, or null when none apply.
+     */
+    fun choose(satisfied: List<Pair<SocialClickAction, Int>>): SocialClickAction? =
+        satisfied.maxWithOrNull(
+            compareBy<Pair<SocialClickAction, Int>> { (_, modifiers) -> modifiers }
+                .thenBy { (action, _) -> priority(action) }
+        )?.first
+
+    private fun priority(action: SocialClickAction) = when (action) {
+        SocialClickAction.RemoveEnemy -> 3
+        SocialClickAction.AddEnemy -> 2
+        SocialClickAction.RemoveFriend -> 1
+        SocialClickAction.AddFriend -> 0
+    }
+}

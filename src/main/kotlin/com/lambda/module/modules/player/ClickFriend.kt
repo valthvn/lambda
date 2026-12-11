@@ -21,9 +21,14 @@ import com.lambda.config.settings.complex.Bind
 import com.lambda.config.settings.complex.bindSetting
 import com.lambda.context.SafeContext
 import com.lambda.interaction.handler.handlers.FriendHandler
+import com.lambda.interaction.handler.handlers.FriendHandler.addEnemy
 import com.lambda.interaction.handler.handlers.FriendHandler.befriend
+import com.lambda.interaction.handler.handlers.FriendHandler.isEnemy
 import com.lambda.interaction.handler.handlers.FriendHandler.isFriend
+import com.lambda.interaction.handler.handlers.FriendHandler.removeEnemy
 import com.lambda.interaction.handler.handlers.FriendHandler.unfriend
+import com.lambda.interaction.handler.handlers.SocialClickAction
+import com.lambda.interaction.handler.handlers.SocialClicks
 import com.lambda.module.Module
 import com.lambda.module.ModuleTag
 import com.lambda.util.CommunicationUtils.info
@@ -31,27 +36,59 @@ import com.lambda.util.InputUtils.isSatisfied
 import com.lambda.util.world.raycast.RayCastUtils.entityResult
 import net.minecraft.client.network.OtherClientPlayerEntity
 import org.lwjgl.glfw.GLFW
+import org.lwjgl.glfw.GLFW.GLFW_MOD_ALT
 import org.lwjgl.glfw.GLFW.GLFW_MOD_SHIFT
 
 @Suppress("unused")
 object ClickFriend : Module(
     name = "ClickFriend",
-    description = "Add or remove friends with a single click",
+    description = "Add or remove friends and enemies with a single click",
     tag = ModuleTag.PLAYER,
     modulePriority = 100
 ) {
     private val friendBind: Bind by bindSetting("Friend Bind", Bind(0, 0, GLFW.GLFW_MOUSE_BUTTON_MIDDLE), "Bind to press to befriend a player")
-        .onPress { if (!unfriendBind.isSatisfied()) if (checkSetFriend(true)) it.cancel() }
+        .onPress { if (shouldAct(SocialClickAction.AddFriend)) if (checkSetSocial(SocialClickAction.AddFriend)) it.cancel() }
 
     private val unfriendBind: Bind by bindSetting("Unfriend Bind", Bind(0, GLFW_MOD_SHIFT, GLFW.GLFW_MOUSE_BUTTON_MIDDLE), "Bind to press to unfriend a player")
-        .onPress { if (!friendBind.isSatisfied()) if (checkSetFriend(false)) it.cancel() }
+        .onPress { if (shouldAct(SocialClickAction.RemoveFriend)) if (checkSetSocial(SocialClickAction.RemoveFriend)) it.cancel() }
 
-    private fun SafeContext.checkSetFriend(friend: Boolean): Boolean {
+    private val enemyBind: Bind by bindSetting("Enemy Bind", Bind(0, GLFW_MOD_ALT, GLFW.GLFW_MOUSE_BUTTON_MIDDLE), "Bind to press to mark a player as enemy")
+        .onPress { if (shouldAct(SocialClickAction.AddEnemy)) if (checkSetSocial(SocialClickAction.AddEnemy)) it.cancel() }
+
+    private val removeEnemyBind: Bind by bindSetting("Remove Enemy Bind", Bind(0, GLFW_MOD_SHIFT or GLFW_MOD_ALT, GLFW.GLFW_MOUSE_BUTTON_MIDDLE), "Bind to press to remove a player from the enemy list")
+        .onPress { if (shouldAct(SocialClickAction.RemoveEnemy)) if (checkSetSocial(SocialClickAction.RemoveEnemy)) it.cancel() }
+
+    /**
+     * A press can satisfy several binds at once (plain middle-click also
+     * satisfies the shifted and alt ones), so only the winning bind
+     * acts; see [SocialClicks.choose] for the resolution rule.
+     */
+    private fun shouldAct(action: SocialClickAction): Boolean {
+        val satisfied = listOf(
+            SocialClickAction.AddFriend to friendBind,
+            SocialClickAction.RemoveFriend to unfriendBind,
+            SocialClickAction.AddEnemy to enemyBind,
+            SocialClickAction.RemoveEnemy to removeEnemyBind
+        ).filter { (_, bind) -> bind.isSatisfied() }
+            .map { (candidate, bind) -> candidate to bind.trueMods.size }
+
+        return SocialClicks.choose(satisfied) == action
+    }
+
+    private fun SafeContext.checkSetSocial(action: SocialClickAction): Boolean {
         val target = mc.crosshairTarget?.entityResult?.entity as? OtherClientPlayerEntity
             ?: return false
 
-        if (friend && !target.isFriend && target.befriend()) info(FriendHandler.befriendedText(target.name))
-        else if (!friend && target.isFriend && target.unfriend()) info(FriendHandler.unfriendedText(target.name))
+        when (action) {
+            SocialClickAction.AddFriend ->
+                if (!target.isFriend && target.befriend()) info(FriendHandler.befriendedText(target.name))
+            SocialClickAction.RemoveFriend ->
+                if (target.isFriend && target.unfriend()) info(FriendHandler.unfriendedText(target.name))
+            SocialClickAction.AddEnemy ->
+                if (!target.isEnemy && target.addEnemy()) info(FriendHandler.enemiedText(target.name))
+            SocialClickAction.RemoveEnemy ->
+                if (target.isEnemy && target.removeEnemy()) info(FriendHandler.unenemiedText(target.name))
+        }
         return true
     }
 }
