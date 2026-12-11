@@ -17,13 +17,19 @@
 
 package com.lambda.module.modules.world
 
+import com.lambda.Lambda.mc
+import com.lambda.config.SupplyContainerConfig
 import com.lambda.config.automation.setDefaultAutomationConfig
 import com.lambda.config.entries.onValueChange
 import com.lambda.config.settings.comparable.boolSetting
 import com.lambda.config.settings.numeric.intSetting
 import com.lambda.context.SafeContext
+import com.lambda.event.events.ButtonEvent
+import com.lambda.event.events.PlayerEvent
 import com.lambda.event.events.TickEvent
 import com.lambda.event.listener.SafeListener.Companion.listen
+import com.lambda.graphics.mc.builder.box
+import com.lambda.graphics.mc.renderer.TickedRenderer.Companion.tickedRenderer
 import com.lambda.interaction.construction.blueprint.TickingBlueprint.Companion.tickingBlueprint
 import com.lambda.interaction.construction.verify.TargetState
 import com.lambda.module.Module
@@ -40,12 +46,19 @@ import com.lambda.util.CommunicationUtils.logError
 import com.lambda.util.EntityUtils.getClosestPointTo
 import com.lambda.util.PlayerBuildLayerUtils.inSchematic
 import com.lambda.util.math.distSq
+import com.lambda.util.math.setAlpha
+import com.lambda.util.world.raycast.RayCastUtils.blockResult
 import fi.dy.masa.litematica.data.DataManager
 import fi.dy.masa.litematica.world.SchematicWorldHandler
 import fi.dy.masa.litematica.world.WorldSchematic
+import java.awt.Color
 import kotlin.math.pow
+import net.minecraft.block.BlockState
+import net.minecraft.block.ChestBlock
+import net.minecraft.block.ShulkerBoxBlock
 import net.minecraft.util.math.BlockPos
 import net.minecraft.util.math.Box
+import org.lwjgl.glfw.GLFW
 
 /**
  * Auto Print: builds the already-loaded Litematica Schematic without the
@@ -59,9 +72,15 @@ import net.minecraft.util.math.Box
  *
  * Loading or changing the Schematic stays Litematica's UI; Auto Print
  * only ever builds the Schematic that was loaded when it was enabled.
- * Supply Container fetching and elytra travel are later tickets and hook
- * into the travel decision in [travelToTarget]; they are not implemented
- * here.
+ *
+ * Supply Container selection is this module's selection mode: while it is
+ * on, a left click on a world chest or shulker box toggles that block as
+ * a Supply Container. The click is cancelled before it can open or break
+ * anything, the selection is highlighted client-only while Auto Print is
+ * enabled, and it persists in its own configuration
+ * ([SupplyContainerConfig]). Supply Container fetching and elytra travel
+ * are later tickets and hook into the travel decision in
+ * [travelToTarget]; they are not implemented here.
  */
 @Suppress("unused")
 object AutoPrint : Module(
@@ -85,6 +104,10 @@ object AutoPrint : Module(
         "Async", true,
         "Allows the simulation the 50 milliseconds between ticks where nothing changes to avoid lag. This causes a 1 tick wait between starting the module, and it performing actions"
     ).onValueChange { _, _ -> if (buildTask != null) startBuildTask() }
+    private val supplyContainerSelection by boolSetting(
+        "Supply Container Selection", false,
+        "While on, left-clicking a world chest or shulker box toggles it as a Supply Container for Auto Print. The click never opens or breaks the block. Clicking again deselects it. The selection is remembered between sessions and highlighted while Auto Print is enabled."
+    )
 
     private const val TRAVEL_TIMEOUT_TICKS = 1200
     private const val REISSUE_GOAL_INTERVAL_TICKS = 20
@@ -188,10 +211,70 @@ object AutoPrint : Module(
             ensureBuildTask()
             monitorProgress(session, scan, target)
         }
+
+        // Supply Container selection: the mouse click is the selection
+        // gesture. Cancelling the press keeps the vanilla attack key from
+        // ever engaging, so the click can neither break the block nor be
+        // reinterpreted as an interaction. Clicks on anything that is not
+        // a chest or shulker box pass through untouched, as do all clicks
+        // while selection mode is off.
+        listen<ButtonEvent.Mouse.Click> { event ->
+            if (!supplyContainerSelection) return@listen
+            if (event.action != GLFW.GLFW_PRESS || event.button != 0 || mc.currentScreen != null) return@listen
+
+            val pos = mc.crosshairTarget?.blockResult?.blockPos?.toImmutable() ?: return@listen
+            if (!isSupplyContainerBlock(blockState(pos))) return@listen
+
+            event.cancel()
+            val id = SupplyContainerId.of(world.registryKey.value.toString(), pos)
+            val nowSelected = SupplyContainerConfig.toggle(id)
+            val verb = if (nowSelected) "selected as Supply Container" else "deselected as Supply Container"
+            info("Auto Print: $verb at (${pos.x}, ${pos.y}, ${pos.z})")
+        }
+
+        // Safety nets for attack paths that bypass the mouse handler (for
+        // example an attack key bound to a keyboard key, or breaking that
+        // was already in progress when selection mode was turned on):
+        // while selection mode is on, a chest or shulker box must never
+        // start or continue breaking. These never toggle; the mouse click
+        // above owns selection, exactly once per physical click.
+        listen<PlayerEvent.Attack.Block> { event ->
+            if (!supplyContainerSelection) return@listen
+            if (isSupplyContainerBlock(blockState(event.pos))) event.cancel()
+        }
+
+        listen<PlayerEvent.Breaking.Update> { event ->
+            if (!supplyContainerSelection) return@listen
+            if (isSupplyContainerBlock(blockState(event.pos))) event.cancel()
+        }
+
+        // Client-only highlight of the persisted selection. Drawn while
+        // Auto Print is enabled so the setup can be verified after
+        // relogging without entering selection mode; entries whose block
+        // was broken or removed draw nothing.
+        tickedRenderer("Auto Print Supply Container Renderer") {
+            val world = mc.world ?: return@tickedRenderer
+            val dimension = world.registryKey.value.toString()
+            SupplyContainerConfig.existing(dimension) { id ->
+                isSupplyContainerBlock(world.getBlockState(id.pos))
+            }.forEach { id ->
+                box(id.pos) {
+                    colors(Color.GREEN.setAlpha(0.15), Color.GREEN)
+                }
+            }
+        }
     }
 
     private fun activeSession(): AutoPrintSession =
         session ?: AutoPrintSession(maxRetries).also { session = it }
+
+    /**
+     * Whether [state] is a block that can be selected as a Supply
+     * Container: any chest (trapped chests included, as they are chests)
+     * or any shulker box, coloured ones included.
+     */
+    private fun isSupplyContainerBlock(state: BlockState): Boolean =
+        state.block is ChestBlock || state.block is ShulkerBoxBlock
 
     /**
      * Travels to [target] through the Pathfinding Backend interface only.
