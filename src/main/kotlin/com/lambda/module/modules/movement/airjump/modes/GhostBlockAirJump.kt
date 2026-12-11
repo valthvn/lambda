@@ -49,7 +49,7 @@ import net.minecraft.world.EmptyBlockView
 class GhostBlockAirJump(
 	override val c: Config
 ) : AirJumpMode(AirJump.Mode.GhostBlock) {
-	private companion object {
+	companion object {
 		const val FILLERS = 11
 		const val KEEP_DISTANCE = 8.0
 
