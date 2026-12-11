@@ -62,6 +62,7 @@
     "render.HeldItemRendererMixin",
     "render.InactivityFpsLimiterMixin",
     "render.InGameHudMixin",
+    "render.InGameHudHotbarMaskMixin",
     "render.InGameOverlayRendererMixin",
     "render.ItemFrameEntityRendererMixin",
     "render.LightmapTextureManagerMixin",

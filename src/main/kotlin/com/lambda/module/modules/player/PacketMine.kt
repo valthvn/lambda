@@ -35,7 +35,6 @@ import com.lambda.config.settings.numeric.intSetting
 import com.lambda.config.withEdits
 import com.lambda.context.SafeContext
 import com.lambda.event.events.ConnectionEvent
-import com.lambda.event.events.HudRenderEvent
 import com.lambda.event.events.MovementEvent
 import com.lambda.event.events.PlayerEvent
 import com.lambda.event.events.TickEvent
@@ -52,6 +51,7 @@ import com.lambda.interaction.manager.managers.breaking.breakRequest
 import com.lambda.interaction.manager.managers.hotbar.HiddenSwapKind
 import com.lambda.interaction.manager.managers.hotbar.HiddenSwapMode
 import com.lambda.interaction.manager.managers.hotbar.HiddenSwapSpec
+import com.lambda.interaction.manager.managers.hotbar.HotbarManager
 import com.lambda.interaction.tools.DeepSwapTiming
 import com.lambda.interaction.tools.PlayerDeepSwap
 import com.lambda.interaction.tools.PlayerToolSearch
@@ -141,9 +141,6 @@ object PacketMine : Module(
 	private val deepSwapTracks = mutableMapOf<BlockPos, DeepSwapTrack>()
 	private var deepSwapIdleTicks = 0
 
-	/** Ticks without active mining before staged tools are restored. */
-	private const val DEEP_SWAP_IDLE_RESTORE_TICKS = 20
-
 	/** Listener priority so settle-gated Deep Swap clicks precede break requests. */
 	private const val DEEP_SWAP_CLICK_PRIORITY = 1000
 
@@ -180,13 +177,27 @@ object PacketMine : Module(
 			PlayerDeepSwap.onTickEnd()
 			PlayerDeepSwap.pumpSettle()
 			// No active mining for a while: restore every staged tool so
-			// each displaced stack returns to its home hotbar slot.
+			// each displaced stack returns to its home hotbar slot. The
+			// countdown refreshes while mining is active (reference:
+			// release delay + 1), so sessions persist across consecutive
+			// blocks instead of cycling stage/restore per block.
 			if (breakPositions.none { it != null } && queuePositions.isEmpty()) {
-				if (++deepSwapIdleTicks >= DEEP_SWAP_IDLE_RESTORE_TICKS) {
+				deepSwapIdleTicks++
+				if (DeepSwapTiming.idleRestoreDue(deepSwapIdleTicks, hiddenSwapReleaseDelayTicks)) {
 					PlayerDeepSwap.queueRestoreAll(name)
 				}
 			} else {
 				deepSwapIdleTicks = 0
+			}
+			// The player scrolled onto a staged slot themselves: collapse
+			// that session (its slot now legitimately shows in hand)
+			// unless our own hidden hold is exactly that slot.
+			PlayerDeepSwap.sessions.forEach { session ->
+				if (player.inventory.selectedSlot == session.hotbarSlot &&
+					HotbarManager.hiddenSwapSession?.slot != session.hotbarSlot
+				) {
+					PlayerDeepSwap.queueRestore(session, name)
+				}
 			}
 		}
 
@@ -199,11 +210,6 @@ object PacketMine : Module(
 		// requests, so a tool staged this tick is mined with this tick.
 		listen<TickEvent.Input.Post>({ DEEP_SWAP_CLICK_PRIORITY }) {
 			withSafeAutomated { PlayerDeepSwap.executePendingClick() }
-		}
-
-		// Deep Swap HUD masking (hotbar HUD only; see PlayerDeepSwap).
-		listen<HudRenderEvent> { event ->
-			PlayerDeepSwap.renderHudMask(event.context)
 		}
 
 		listenUnsafe<ConnectionEvent.Disconnect> {
@@ -306,11 +312,12 @@ object PacketMine : Module(
 	 * hotbar with a settle-gated SWAP click ([PlayerDeepSwap]) only
 	 * when it beats the hotbar baseline under the shared ranking
 	 * (harvest/silk-touch constraints first, then speed including
-	 * efficiency). With no eligible hotbar baseline the break cannot
-	 * start, so staging happens immediately and the break is deferred
-	 * until the click lands; with a baseline, mining continues with it
-	 * until break progress reaches the configured swap point, and the
-	 * click is queued then without deferring. Once the tool sits in
+	 * efficiency). With no effective hotbar baseline (none eligible, or
+	 * none that can harvest the block) staging happens immediately and
+	 * the break is deferred until the click lands; with a
+	 * harvest-capable baseline, mining continues with it until break
+	 * progress reaches the configured swap point, and the click is
+	 * queued then without deferring. Once the tool sits in
 	 * the hotbar, break selection and the shared Hidden Swap
 	 * arbitration hold it as the server-held slot, and the session
 	 * restores the displaced stack when mining goes idle.
@@ -331,6 +338,13 @@ object PacketMine : Module(
 			}
 			if (!ToolSearch.needsTransfer(choice.candidate)) {
 				deepSwapTracks.remove(pos)
+				// The winner already sits in the hotbar (staged by a live
+				// session): reuse that session for this block and drop any
+				// restore queued before mining resumed, so consecutive
+				// blocks never cycle the tool home and back.
+				PlayerDeepSwap.sessionForHotbarSlot(choice.candidate.slotIndex)?.let { live ->
+					PlayerDeepSwap.cancelPendingRestore(live.hotbarSlot)
+				}
 				return@withSafeAutomated false
 			}
 			// A live session claims this tool is staged but it sits in
@@ -346,8 +360,15 @@ object PacketMine : Module(
 				deepSwapTracks.remove(pos)
 				return@withSafeAutomated false
 			}
+			// With no effective hotbar baseline (none at all, or one that
+			// cannot harvest — fists/junk against obsidian), stage right
+			// away and defer the break until the click lands; progress
+			// measured with that baseline would take effectively forever
+			// to reach the swap point. Against a harvest-capable baseline
+			// the staging click waits for the configured swap point below.
+			val immediate = ToolSearch.baselineNeedsImmediateStage(baseline?.candidate)
 			if (PlayerDeepSwap.hasPendingStageFor(choice.candidate.slotIndex)) {
-				return@withSafeAutomated baseline == null
+				return@withSafeAutomated immediate
 			}
 			val target = ToolSearch.chooseStagingSlot(
 				PlayerToolSearch.hotbarSlotStates(state, pos),
@@ -356,22 +377,24 @@ object PacketMine : Module(
 				preferredSlot = PlayerToolSearch.preferredStagingSlot(state, pos, player.inventory.selectedSlot)
 			) ?: return@withSafeAutomated false
 
-			if (baseline == null) {
+			if (immediate) {
 				PlayerDeepSwap.queueStage(choice, target, name)
 				return@withSafeAutomated true
 			}
 
+			// Not immediate: a harvest-capable baseline exists.
+			val effectiveBaseline = baseline!!
 			val track = deepSwapTracks[pos]
-			if (track == null || track.candidateSlot != choice.candidate.slotIndex || track.baselineSlot != baseline.candidate.slotIndex) {
+			if (track == null || track.candidateSlot != choice.candidate.slotIndex || track.baselineSlot != effectiveBaseline.candidate.slotIndex) {
 				deepSwapTracks[pos] = DeepSwapTrack(
 					ticks = 0,
 					effectivePoint = DeepSwapTiming.effectiveSwapProgress(deepSwapProgress, deepSwapRandomness, Random.nextFloat()),
 					candidateSlot = choice.candidate.slotIndex,
-					baselineSlot = baseline.candidate.slotIndex
+					baselineSlot = effectiveBaseline.candidate.slotIndex
 				)
 			}
 			val current = deepSwapTracks.getValue(pos)
-			val delta = state.calcItemBlockBreakingDelta(pos, baseline.stack)
+			val delta = state.calcItemBlockBreakingDelta(pos, effectiveBaseline.stack)
 			val threshold = breakConfig.breakThreshold + delta * breakConfig.fudgeFactor
 			val progress = if (threshold > 0f) current.ticks * delta / threshold else 1f
 			if (DeepSwapTiming.hasReached(progress, current.effectivePoint)) {
