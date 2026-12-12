@@ -29,7 +29,6 @@ import com.lambda.interaction.construction.simulation.sim
 import com.lambda.interaction.construction.verify.TargetState
 import com.lambda.interaction.manager.ManagerDslMarker
 import com.lambda.interaction.manager.Request
-import com.lambda.interaction.manager.managers.hotbar.HiddenSwapSpec
 import com.lambda.threading.runSafe
 import com.lambda.util.BlockUtils.blockState
 import com.lambda.util.BlockUtils.isEmpty
@@ -109,13 +108,7 @@ data class BreakRequest(
 	val onRejects: Collection<SafeContext.(BlockPos) -> Unit>,
 	val onItemDrops: Collection<SafeContext.(ItemEntity) -> Unit>,
 	val onReBreakStarts: Collection<SafeContext.(BlockPos) -> Unit>,
-	val onReBreaks: Collection<SafeContext.(BlockPos) -> Unit>,
-	/**
-	 * When set, the BreakManager acquires the tool slot through the shared
-	 * Hidden Swap arbitration with this spec (the slot still comes from the
-	 * simulated break context) instead of the legacy hotbar request path.
-	 */
-	val hiddenSwapSpec: HiddenSwapSpec? = null
+	val onReBreaks: Collection<SafeContext.(BlockPos) -> Unit>
 ) : Request(), Automated by automated {
 	override val requestId = ++requestCount
 	override val tickStageMask get() = breakConfig.tickStageMask
@@ -148,7 +141,6 @@ class BreakRequestBuilder internal constructor(
 	private val onItemDrop = mutableListOf<SafeContext.(ItemEntity) -> Unit>()
 	private val onReBreakStart = mutableListOf<SafeContext.(BlockPos) -> Unit>()
 	private val onReBreak = mutableListOf<SafeContext.(BlockPos) -> Unit>()
-	private var hiddenSwapSpec: HiddenSwapSpec? = null
 
 	fun onStart(callback: SafeContext.(BlockPos) -> Unit) {
 		onStart += callback
@@ -182,11 +174,6 @@ class BreakRequestBuilder internal constructor(
 		onReBreak += callback
 	}
 
-	/** Acquires the break tool through the shared Hidden Swap arbitration. */
-	fun hiddenSwap(spec: HiddenSwapSpec) {
-		this.hiddenSwapSpec = spec
-	}
-
 	internal fun build() =
 		BreakRequest(
 			contexts,
@@ -200,7 +187,6 @@ class BreakRequestBuilder internal constructor(
 			onReject,
 			onItemDrop,
 			onReBreakStart,
-			onReBreak,
-			hiddenSwapSpec
+			onReBreak
 		)
 }
